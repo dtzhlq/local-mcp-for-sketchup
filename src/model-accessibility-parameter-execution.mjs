@@ -85,15 +85,34 @@ async function verifyOriginalBindings(gateway, task, edit, requireRevision, incl
   return observed;
 }
 
+// This exact transition takes place before the reviewed queue write begins.
+export function rejectedStagingHandshake(child) {
+  const step=child.history?.at(-1);
+  return child.state==='awaiting_input' && child.last_error?.code==='HANDSHAKE_MODEL_REVISION_MISMATCH' &&
+    step?.from==='approved' && step.to==='awaiting_input' && step.reason==='recoverable_handshake_model_revision_mismatch';
+}
+
+export async function connectionAfterParameterStaging(bridge, stagedSession, reviewedPlan, timeoutMs) {
+  const fresh = (await bridge.create_queue_handshake({timeoutMs,expires_in_ms:300000})).session_contract;
+  const identity = modelIdentityForAdoption({kind:'adopt_open_model',runtime:'queue',
+    document_id:fresh.document_id,model_identity:fresh.model_identity});
+  if (fresh.session_id !== stagedSession.session_id || fresh.document_id !== stagedSession.document_id ||
+      modelKeyForIdentity(identity) !== reviewedPlan.model_key || fresh.model_revision !== reviewedPlan.model_revision) {
+    throw new AgentContractError('MODEL_REVISION_MISMATCH','The current document or revision differs from the post-staging review.');
+  }
+  return fresh;
+}
+
 // A standing user policy may replace an undecided review. Only the same child,
 // same staged definitions and same operations can be rebound. Original source
 // fingerprints stay frozen; a signed pending journal covers a process loss
 // between preparing the child and updating its parent's plan hash.
-async function refreshDevelopmentParameterReview(gateway, task, edit, execution, child) {
+async function refreshParameterReview(gateway, task, edit, execution, child) {
   const refreshed = await gateway.withTaskRequestSlot(child.task_id, 'refresh_development_parameter_review', async () => {
     child = await gateway.taskStore.getTask(child.task_id, { includePrivate: true });
     const oldPlan = child.private?.existing_edit_plan;
     const pending = execution.review_refresh_pending;
+    const restoreHandshake = rejectedStagingHandshake(child) || pending?.restore_handshake === true;
     const operationsHash = sha256Canonical(edit.change_plan.operations);
     if (!oldPlan || oldPlan.plan_hash !== existingModelEditPlanHash(oldPlan) || oldPlan.model_key !== edit.design_graph.model_key
       || sha256Canonical(oldPlan.dsl_document.operations) !== operationsHash
@@ -103,7 +122,7 @@ async function refreshDevelopmentParameterReview(gateway, task, edit, execution,
       || (pending && (pending.operations_hash !== operationsHash || pending.old_plan_hash !== execution.reviewed_plan_hash))) {
       throw new AgentContractError('PLAN_HASH_MISMATCH', 'Development review refresh requires the identical original child and replacement operations.');
     }
-    if (!['awaiting_review', 'approved', ...(pending ? ['awaiting_input', 'understanding'] : [])].includes(child.state)
+    if (!['awaiting_review', 'approved', ...(pending ? ['awaiting_input', 'understanding'] : rejectedStagingHandshake(child) ? ['awaiting_input'] : [])].includes(child.state)
       || await gateway.taskStore.loadTaskMutationReceipt(child.task_id, { allowMissing: true })) {
       throw new AgentContractError('MUTATION_RECOVERY_REQUIRED', 'An applied or executing replacement cannot be re-prepared.');
     }
@@ -112,19 +131,21 @@ async function refreshDevelopmentParameterReview(gateway, task, edit, execution,
       throw new AgentContractError('MODEL_REVISION_MISMATCH', 'The original parameter source advanced before review refresh.');
     }
     const { graph, adoption } = await verifyOriginalBindings(gateway, task, edit, false, true);
+    if (restoreHandshake && graph.model_revision !== oldPlan.model_revision)
+      throw new AgentContractError('MODEL_REVISION_MISMATCH','The model changed after preparing the staged replacement.');
     const developmentBinding = developmentModelAutoApprovalBinding({ executionPolicy: gateway.bridge.executionPolicy,
       modelKey: edit.design_graph.model_key, modelSourcePath: adoption.model_identity?.source_path || adoption.model_info?.source_path,
       riskLevel: oldPlan.risk_level, affectedInstanceCount: oldPlan.affected_instance_count,
       saveModel: oldPlan.execution_contract?.save_model === true, savePath: oldPlan.execution_contract?.save_path });
-    if (!developmentBinding || (pending && (pending.model_revision !== graph.model_revision
-      || pending.policy_scope_fingerprint !== developmentBinding.policy_scope_fingerprint))) {
+    if ((!developmentBinding && !restoreHandshake) || (pending && (pending.model_revision !== graph.model_revision
+      || pending.policy_scope_fingerprint !== (developmentBinding?.policy_scope_fingerprint ?? null)))) {
       throw new AgentContractError('POLICY_DENIED', 'The current model is outside the user-authorized development scope or changed during refresh.');
     }
     if (!pending) {
       execution = { ...execution, review_refresh_pending: { version: 'parameter-review-refresh.v1',
         old_plan_hash: oldPlan.plan_hash, old_model_revision: oldPlan.model_revision,
         model_revision: graph.model_revision, operations_hash: operationsHash, model_key: oldPlan.model_key,
-        policy_scope_fingerprint: developmentBinding.policy_scope_fingerprint, authorization_ref: developmentBinding.authorization_ref } };
+        restore_handshake:restoreHandshake, policy_scope_fingerprint: developmentBinding?.policy_scope_fingerprint ?? null, authorization_ref: developmentBinding?.authorization_ref ?? null } };
       task = await writeExecution(gateway, task.task_id, execution);
     }
     // A newly prepared child can already exist after interruption. Finish that
@@ -135,10 +156,12 @@ async function refreshDevelopmentParameterReview(gateway, task, edit, execution,
       child = await gateway.prepareReviewedExistingEdit(child);
     }
     const plan = child.private?.existing_edit_plan;
-    if (child.state !== 'approved' || !plan || plan.model_key !== edit.design_graph.model_key || plan.model_revision !== graph.model_revision
-      || sha256Canonical(plan.dsl_document.operations) !== operationsHash
-      || serverPolicyAutoApprovalMode(plan, gateway.bridge.executionPolicy) !== 'server_policy_development_models'
-      || plan.development_model_auto_approval.binding_hash !== developmentBinding.binding_hash) {
+    const validReview = developmentBinding ? Boolean(plan) && child.state==='approved' &&
+      serverPolicyAutoApprovalMode(plan,gateway.bridge.executionPolicy)==='server_policy_development_models' &&
+      plan.development_model_auto_approval?.binding_hash===developmentBinding.binding_hash :
+      restoreHandshake && child.state==='awaiting_review' && Boolean(child.result?.approval_challenge?.challenge_id);
+    if (!validReview || !plan || plan.model_key !== edit.design_graph.model_key || plan.model_revision !== graph.model_revision
+      || sha256Canonical(plan.dsl_document.operations) !== operationsHash) {
       throw new AgentContractError('PLAN_HASH_MISMATCH', 'The refreshed child does not match the current source, staged operations and user policy.');
     }
     const audit = { ...execution.review_refresh_pending, new_plan_hash: plan.plan_hash, source_fingerprints_unchanged: true };
@@ -157,6 +180,7 @@ async function refreshDevelopmentParameterReview(gateway, task, edit, execution,
 export async function continueDefinitionParameterExecution(gateway, task, { input = {}, idempotencyKey, submit = false } = {}) {
   const edit = task.private.creation_parameter_edit;
   let execution = await verifyExecution(gateway, task);
+  let stagedSession=null;
   if (task.state === 'completed') return task;
   const runtime = task.private.parameter_source_record.runtime;
   const budgets = parameterReviewBudgets(gateway, task, execution);
@@ -181,6 +205,7 @@ export async function continueDefinitionParameterExecution(gateway, task, { inpu
     execution = { version: 'parameter-execution.v1', task_id: task.task_id, edit_hash: edit.edit_hash, phase: 'staging_started', review_budgets: budgets,
       creation_sha256: edit.change_plan.assembly_rebuild.creation_sha256, source_record_hash: edit.source_record_hash };
     task = await writeExecution(gateway, task.task_id, execution);
+    if (runtime==='queue') stagedSession=session;
     if (task.state === 'awaiting_review') task = await gateway.taskStore.transition(task.task_id, 'approved', { reason: 'parameter_staging_requested' });
     task = await gateway.taskStore.transition(task.task_id, 'executing', { reason: 'parameter_fresh_definitions_started' });
     const built = await gateway.bridge.withAgentGatewayExecution({ taskId: task.task_id, intent: task.intent }, scoped => scoped.withLiveMutationAuthorization({
@@ -228,16 +253,30 @@ export async function continueDefinitionParameterExecution(gateway, task, { inpu
     task = await writeExecution(gateway, task.task_id, execution);
   }
   let child = await gateway.taskStore.getTask(execution.reviewed_task_id, { includePrivate: true });
-  if (execution.review_refresh_pending || (submit && gateway.bridge.executionPolicy.development_model_auto_approval?.enabled === true
+  if (execution.review_refresh_pending || rejectedStagingHandshake(child) || (submit && gateway.bridge.executionPolicy.development_model_auto_approval?.enabled === true
     && ['awaiting_review', 'approved'].includes(child.state)
     && serverPolicyAutoApprovalMode(child.private?.existing_edit_plan, gateway.bridge.executionPolicy) !== 'server_policy_development_models')) {
-    ({ task, execution, child } = await refreshDevelopmentParameterReview(gateway, task, edit, execution, child));
+    ({ task, execution, child } = await refreshParameterReview(gateway, task, edit, execution, child));
   }
   if (child.private?.existing_edit_plan?.plan_hash !== execution.reviewed_plan_hash) throw new AgentContractError('PLAN_HASH_MISMATCH', 'The bound reviewed child plan changed.');
   if (child.state === 'awaiting_review') child = await gateway.refreshLocalApprovalState(child);
   if (submit && ['awaiting_review', 'approved'].includes(child.state)) {
     if (!idempotencyKey) throw new AgentContractError('INVALID_ARGUMENT', 'Parameter application requires a stable submission idempotency key.');
-    const response = await gateway.submitUnprojected({ task_id: child.task_id, idempotency_key: `${task.task_id}:apply:${idempotencyKey}`, input });
+    let childInput=input;
+    const plan=child.private.existing_edit_plan;
+    const submitted=input.session_contract;
+    if(!stagedSession && runtime==='queue' && submitted?.model_revision===edit.change_plan.model_revision &&
+        submitted.model_revision!==plan.model_revision) {
+      await gateway.bridge.sessionContractAuthority.verify(submitted,{operation:'parameter_staging'});
+      stagedSession=submitted;
+    }
+    if (stagedSession) {
+      // Staging committed unused definitions, so the pre-staging handshake
+      // cannot authorize a replacement against the new full revision.
+      const refreshed=await connectionAfterParameterStaging(gateway.bridge,stagedSession,plan,task.private.parameter_timeout_ms);
+      childInput={...input,session_contract:refreshed};
+    }
+    const response = await gateway.submitUnprojected({ task_id: child.task_id, idempotency_key: `${task.task_id}:apply:${idempotencyKey}`, input:childInput });
     if (response.error) throw new AgentContractError(response.error.code || 'MUTATION_RECOVERY_REQUIRED', response.error.message || 'Reviewed parameter application requires recovery.');
   } else if (['executing', 'verifying'].includes(child.state)) {
     const response = await gateway.resumeUnprojected({ task_id: child.task_id });

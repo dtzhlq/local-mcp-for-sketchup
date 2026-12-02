@@ -28,6 +28,9 @@ module AlmaSketchupMCP
       AlmaSketchupMCP.record_opened_model(model)
     end
 
+    def onCloseModel(model)
+      AlmaSketchupMCP.forget_document_model(model)
+    end
   end
 
   def install_document_activation_observer
@@ -67,11 +70,18 @@ module AlmaSketchupMCP
     @document_states&.delete(cache_key)
     @document_state_cache_order&.delete(cache_key)
     @observed_active_model = nil if @observed_active_model.equal?(model)
+    @queue_request_model_closed = true if @queue_request_model.equal?(model)
+    if @last_opened_model_object_id == cache_key
+      @last_opened_model_object_id = @last_opened_model_at = nil
+    end
+    @pending_open_request = nil if @pending_open_request && @pending_open_request['activated_model_object_id'] == cache_key
   end
 
   def queue_active_model
+    return nil if @queue_request_no_document
     request_model = @queue_request_model
-    return request_model if document_model_alive?(request_model)
+    return nil if request_model && (@queue_request_model_closed || !document_model_alive?(request_model))
+    return request_model if request_model
 
     reconcile_queue_active_model
   end
@@ -85,9 +95,6 @@ module AlmaSketchupMCP
       record_activated_model(active) unless @observed_active_model.equal?(active)
       return active
     end
-
-    observed = @observed_active_model
-    return observed if document_model_alive?(observed)
 
     nil
   end

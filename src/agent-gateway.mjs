@@ -1,3 +1,9 @@
+import {genericProposalForObservedRoot} from './traditional-timber/native-generic-edit.mjs';
+import {nativeYfSupported,attachYfSourceToCreation,yfDianCreationExample} from './traditional-timber/native-yf-dian.mjs';
+import {nativeGenericSupported,attachGenericSourceToCreation} from './traditional-timber/native-generic.mjs';
+import { previewNativeTimberSelection } from './traditional-timber/native-upgrade-selection.mjs';
+import { prepareNativeTimberUpgrade, timberUpgradeTimeout } from './traditional-timber/native-upgrade.mjs';
+import { TIMBER_BAY_FAMILIES, timberBayCreationExample } from './traditional-timber/native-bay.mjs';
 import { TIMBER_QUALITY_SCOPE, readTimberQualitySummary, evaluateTimberQuality, captureTimberOverview, recoverTimberOverview } from './traditional-timber/quality.mjs';
 import { TRADITIONAL_ASSEMBLY_QUALITY_SCOPE, evaluateTraditionalAssemblyQuality } from './traditional-timber/assembly-quality.mjs';
 import { verifyTraditionalScene, dispatchTraditionalScene, compileTraditionalScenePlan } from './traditional-timber/scene-plan.mjs';
@@ -34,12 +40,15 @@ import {
 import {
   EXISTING_MODEL_EDIT_PLAN_VERSION,
   canPrepareExistingModelEditFromStructuralGroups,
+  committedAssemblyResult,
+  nativeProcedureMatchesReviewedParameters,
   existingModelEditApprovalReviewContext,
   existingModelEditPlanHash,
   modelRevisionForAdoption,
   observeExistingModelEditExecutionState,
   verifyAssemblyReplacementReadback
 } from './existing-model-editing.mjs';
+import { reviewedTimberRootUpdate } from './native-procedures.mjs';
 import { modelIdentityForAdoption, modelKeyForIdentity } from './model-identity.mjs';
 import { buildModelGraph } from './model-graph.mjs';
 import { ModelGraphStore } from './model-graph-store.mjs';
@@ -347,6 +356,15 @@ export class AgentGateway {
 
   async resumeUnprojected({ task_id } = {}) {
     let task = await this.taskStore.getTask(task_id, { includePrivate: true });
+    if (task.private?.late_timber_claim_id && ['failed', 'verifying'].includes(task.state)) {
+      const filePath = this.taskStore.idempotencyClaimPath(task.private.late_timber_claim_id);
+      const claim = {filePath, record: JSON.parse(await fs.readFile(filePath, 'utf8'))};
+      return this.resumeLateTimberUpgrade(task, claim);
+    }
+    if (task.state === 'failed' && reviewedTimberRootUpdate(task.private?.existing_edit_plan)) {
+      const original = await this.taskStore.findLateTimberUpdateClaim(task);
+      if (original) return this.resumeLateTimberUpgrade(task, original);
+    }
     if (task.intent === 'create_model' && task.private?.creation?.timber_rule_binding
       && ['executing', 'failed'].includes(task.state) && !task.private.creation.round.snapshot) {
       try {
@@ -545,6 +563,12 @@ export class AgentGateway {
       }
     }
     if (claim.replayed) {
+      const lateRequest = claim.record.response?.error?.details?.queue_request;
+      if ((task.private?.timber_upgrade || reviewedTimberRootUpdate(task.private?.existing_edit_plan)) && lateRequest?.method === 'build_model' && lateRequest.observed_response === false
+        && (task.last_error?.details?.queue_request?.request_id === lateRequest.request_id
+          || task.private.late_timber_claim_id === path.basename(claim.filePath, '.json'))) {
+        return this.resumeLateTimberUpgrade(task, claim, {session: durableInput.session_contract, captureOnly: true});
+      }
       if (claim.record.response) return { ...structuredClone(claim.record.response), idempotent_replay: true };
       const publicTask = await this.taskStore.getTask(task_id);
       return createResultEnvelope({
@@ -629,6 +653,13 @@ export class AgentGateway {
           return createResultEnvelope({ task: publicTask, data: responseData(postFinalizerTask) });
         }
         return this.mutationRecoveryEnvelope(postFinalizerTask, error, durableReceipt);
+      }
+      if ((task.private?.timber_upgrade || reviewedTimberRootUpdate(task.private?.existing_edit_plan)) && error.queue_request?.method === 'build_model'
+        && error.queue_request.observed_response === false && claim.filePath) {
+        const current = await this.taskStore.getTask(task_id, {includePrivate: true});
+        const session = durableInput.session_contract || task.inputs.session_contract;
+        await this.taskStore.update(task_id, {private: {...current.private, late_timber_claim_id: path.basename(claim.filePath, '.json'),
+          ...(session && {late_timber_session: {document_id: session.document_id, session_id: session.session_id, model_revision: session.model_revision}})}});
       }
       const envelope = await this.handleTaskError(task, error);
       await this.taskStore.completeTaskOperation(claim, task_id, { response: envelope });
@@ -793,7 +824,7 @@ export class AgentGateway {
   async discoverModeling(task) {
     const inputs = task.inputs;
     const topic = inputs.topic || 'start';
-    if (!['start', 'tasks', 'assets', 'workflows', 'connect', 'parameter_sources'].includes(topic)) throw new AgentContractError('INVALID_ARGUMENT', 'Discovery topic must be start, tasks, assets, workflows, connect, or parameter_sources.');
+    if (!['start', 'tasks', 'assets', 'workflows', 'connect', 'parameter_sources', 'native_procedures'].includes(topic)) throw new AgentContractError('INVALID_ARGUMENT', 'Discovery topic must be start, tasks, assets, workflows, connect, parameter_sources, or native_procedures.');
     let result = { kind: 'model_accessibility_discovery', version: 'model-accessibility.v1', topic, current_model: 'not_checked', evidence_level: 'preflight_only', ...(topic === 'start' ? { guide: FIRST_USE_GUIDE } : {}) };
     if (topic === 'tasks') {
       result.catalog = getModelAccessibilityTaskCatalog({ task: inputs.kind, detail: inputs.detail || 'summary' });
@@ -838,6 +869,24 @@ export class AgentGateway {
       result.catalog_artifacts = await this.registerArtifacts(task.task_id, { asset_query: catalogFile });
     }
     if (topic === 'workflows') result = getModelAccessibilityWorkflowGuide({ task: inputs.task_name });
+    if (topic === 'native_procedures') {
+      const runtime = inputs.runtime || 'queue';
+      assertRuntimePolicy(runtime, this.bridge.executionPolicy, task.intent);
+      const {runtime: host} = await this.bridge.get_capabilities({runtime, timeoutMs: boundedQueueTimeoutMs(inputs.timeout_ms, 30_000)});
+      result.native_procedures = host.native_procedures || {api_available: false, supported_types: [], registered_families: []};
+      if (runtime === 'queue' && nativeYfSupported(host, {kind:'traditional_timber'})) result.yf_dian_creation = yfDianCreationExample();
+      if (runtime === 'queue') result.timber_selection_preview = {
+        intent:'preflight_model', inputs:{runtime:'queue', timber_upgrade:{selection:'current'}}
+      };
+      if(host.supported_operations?.includes('native_timber_bay') && TIMBER_BAY_FAMILIES.every(id=>host.native_procedures?.registered_families?.some(f=>f.id===id && f.version===1)))
+        {
+          result.timber_bay_creation = timberBayCreationExample();
+          result.timber_upgrade = {preview_intent:'preflight_model',edit_intent:'reviewed_existing_model_edit',runtime:'queue',
+            inputs:{timber_upgrade:{creation_task_id:'<original creation task>',root_path:'<root pid path>',part_id:'<member ID from the current selection preview>'}},
+            supported:host.native_procedures?.timber_member_upgrade ? 'creation-bound building roots, generic timber members and YF assemblies or members' : 'source-bound traditional_assembly lattice windows'};
+        }
+      result.evidence_level = runtime === 'queue' ? 'live_read_only' : 'mock_only';
+    }
     if (topic === 'parameter_sources') Object.assign(result, await discoverParameterSources({ gateway: this, runtime: inputs.runtime, query: inputs.query }));
     if (topic === 'connect') {
       if (!['mock', 'queue'].includes(inputs.runtime)) throw new AgentContractError('INVALID_ARGUMENT', 'Connect requires explicit runtime mock or queue.');
@@ -898,7 +947,9 @@ export class AgentGateway {
       const roots = [...(inspected.entities || []), ...(inspected.snapshot?.groups || []), ...(inspected.snapshot?.instances || [])];
       context.availableOperations = capabilities.supported_operations;
       context.existingIds = [...new Set(roots.flatMap(entity => [entity.id, entity.name]).filter(value => typeof value === 'string' && value))];
-      compiled = compileModelAccessibilityTask(task.inputs.task, context);
+      compiled = compileModelAccessibilityTask(task.inputs.task, context, compiled.preflight);
+      if (runtime === 'queue' && nativeYfSupported(capabilities, task.inputs.task)) attachYfSourceToCreation(compiled, task.inputs.task);
+      if(runtime==='queue' && nativeGenericSupported(capabilities,task.inputs.task))attachGenericSourceToCreation(compiled,task.inputs.task);
       compiled.preflight.runtime_observation = { runtime, capability_version: capabilities.capability_version || null, model_revision: inspected.snapshot?.model_revision || null, model_revision_complete: inspected.snapshot?.model_revision_complete === true, root_names_checked: context.existingIds.length, mutates_model: false };
       compiled.preflight.remaining_runtime_checks = compiled.preflight.remaining_runtime_checks.filter(check => check !== 'fresh runtime capability and session binding');
       compiled.preflight.remaining_runtime_checks.unshift('fresh session authorization and atomic target/name absence at execution');
@@ -907,6 +958,16 @@ export class AgentGateway {
   }
 
   async preflightModeling(task) {
+    if(task.inputs.timber_upgrade) {
+      if(Object.keys(task.inputs).some(k=>!['timber_upgrade','runtime','timeout_ms'].includes(k)))throw new AgentContractError('INVALID_ARGUMENT','Timber upgrade preview accepts only its source binding and queue runtime.');
+      if (Object.hasOwn(task.inputs.timber_upgrade,'selection')) {
+        const result = await previewNativeTimberSelection(this,task.inputs);
+        return this.taskStore.transition(task.task_id,'completed',{reason:'timber_selection_preflight',patch:{result,next_action:null}});
+      }
+      const proposal=await prepareNativeTimberUpgrade(this,task.inputs);
+      return this.taskStore.transition(task.task_id,'completed',{reason:'timber_upgrade_preflight',patch:{result:{kind:'native_timber_upgrade_preview',
+        ...proposal.binding,operations:proposal.operations,reviewed_inputs:proposal.reviewed_inputs,execution_started:false,quality_accepted:false},next_action:null}});
+    }
     if(task.inputs.scene_plan) {
       if(Object.keys(task.inputs).some(k=>!['scene_plan'].includes(k)))throw new AgentContractError('INVALID_ARGUMENT','Scene preflight accepts only inputs.scene_plan.');
       const scene=compileTraditionalScenePlan(task.inputs.scene_plan);
@@ -951,6 +1012,22 @@ export class AgentGateway {
   }
 
   async prepareReviewedExistingEdit(task) {
+    let nativeAssembly=null;
+    if(task.inputs.native_assembly_plan){
+      if(task.inputs.runtime!=='queue'||task.inputs.save_model===true||
+          Object.keys(task.inputs).some(k=>!['runtime','native_assembly_plan','timeout_ms','connection_task_id','session_contract','save_model'].includes(k)))
+        throw new AgentContractError('INVALID_ARGUMENT','Native assembly review requires only the server-bound parameter plan.');
+      const source=await this.taskStore.getTask(task.inputs.native_assembly_plan,{includePrivate:true});
+      nativeAssembly=source.private?.native_assembly_change;
+      if(!nativeAssembly||source.intent!=='modify_design_parameters'||source.state!=='completed')
+        throw new AgentContractError('INVALID_ARGUMENT','Missing completed native assembly parameter plan.');
+    }
+    let timberUpgrade = null;
+    if(task.inputs.timber_upgrade) {
+      if(Object.keys(task.inputs).some(k=>!['timber_upgrade','runtime','timeout_ms','connection_task_id','session_contract','save_model'].includes(k)) || task.inputs.save_model===true)
+        throw new AgentContractError('INVALID_ARGUMENT','Timber upgrade accepts only its trusted source binding and queue runtime.');
+      timberUpgrade=await prepareNativeTimberUpgrade(this,task.inputs);
+    }
     let layoutEdit = null;
     if (task.inputs.layout_edit) {
       const allowed = ['layout_edit', 'runtime', 'timeout_ms', 'recursive_limit', 'budgets', 'save_model', 'save_path', 'capture_view', 'connection_task_id', 'session_contract'];
@@ -970,21 +1047,24 @@ export class AgentGateway {
     if ([sourceProposal, sourceDesignChange, sourceVisualCorrection].filter(Boolean).length > 1) {
       throw new AgentContractError('INVALID_ARGUMENT', 'A reviewed edit task cannot combine multiple server source bindings.');
     }
-      const operations = sourceProposal?.proposal.operation_proposal
+    const operations = sourceProposal?.proposal.operation_proposal
       || sourceDesignChange?.change_plan.operations
       || sourceVisualCorrection?.private_patch.operations
-      || assetEdit?.operations || layoutEdit?.operations || task.inputs.operations;
+      || nativeAssembly?.operations || timberUpgrade?.operations || assetEdit?.operations || layoutEdit?.operations || task.inputs.operations;
     const targets = sourceProposal?.proposal.selected_targets
       || sourceDesignChange?.change_plan.targets
       || sourceVisualCorrection?.private_patch.targets
-      || assetEdit?.targets || layoutEdit?.targets || task.inputs.targets;
+      || nativeAssembly?.targets || timberUpgrade?.targets || assetEdit?.targets || layoutEdit?.targets || task.inputs.targets;
+    if (!timberUpgrade && operations?.some(op=>Object.hasOwn(op??{},'timber_source'))) {
+      throw new AgentContractError('OPERATION_NOT_ALLOWED','A timber root conversion requires the server-verified timber_upgrade source.');
+    }
     if (!assetEdit && operations?.some(operation => ['place_component_asset', 'replace_component_asset'].includes(operation?.op))) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Gateway native assets must use asset_edit and the server-configured catalog.');
     const recursiveLimit = task.inputs.recursive_limit
       || sourceProposal?.source_task.inputs?.recursive_limit
       || sourceDesignChange?.source_task.inputs?.recursive_limit
       || sourceVisualCorrection?.source_task.inputs?.recursive_limit
       || 5000;
-    const timeoutMs = boundedQueueTimeoutMs(task.inputs.timeout_ms, 30_000);
+    const timeoutMs = timberUpgrade ? timberUpgradeTimeout(task.inputs) : boundedQueueTimeoutMs(task.inputs.timeout_ms, 30_000);
     const budgets = {
       ...(task.inputs.budgets || {}),
       recursive_limit: task.inputs.budgets?.recursive_limit || recursiveLimit
@@ -1018,6 +1098,9 @@ export class AgentGateway {
       ...((sourceDesignChange?.change_plan.recursive_roots || task.inputs.recursive_roots) ? {
         recursive_roots: sourceDesignChange?.change_plan.recursive_roots || task.inputs.recursive_roots
       } : {}),
+      ...(timberUpgrade && (timberUpgrade.binding.root_path === timberUpgrade.binding.member.entity_path || timberUpgrade.operations[0].timber_source?.member) ? {
+        recursive_roots:[timberUpgrade.binding.root_path], readback_projection:'assembly-merkle.v2'
+      } : {}),
       task_id: task.task_id,
       ...(sourceProposal ? {
         source_proposal_binding: sourceProposal.binding,
@@ -1029,13 +1112,15 @@ export class AgentGateway {
       } : sourceVisualCorrection ? {
         expected_model_revision: sourceVisualCorrection.binding.model_revision,
         expected_model_key: sourceVisualCorrection.binding.model_key
+      } : timberUpgrade ? {
+        expected_model_revision: timberUpgrade.binding.model_revision, expected_model_key: timberUpgrade.binding.model_key
       } : layoutEdit ? {
         expected_model_revision: layoutEdit.binding.model_revision,
         expected_model_key: layoutEdit.binding.model_key
       } : {}),
       output_dir: path.join(this.taskStore.rootDir, 'task-artifacts', task.task_id, 'prepare'),
       execution_contract: {
-        save_model: task.inputs.save_model !== false,
+        save_model: timberUpgrade ? false : task.inputs.save_model !== false,
         save_path: task.inputs.save_path || null,
         capture_view: task.inputs.capture_view === true
       },
@@ -1083,6 +1168,8 @@ export class AgentGateway {
         }
       });
     }
+    if(nativeAssembly && (nativeAssembly.model_revision!==prepared.plan.model_revision||nativeAssembly.model_key!==prepared.plan.model_key))
+      throw new AgentContractError('MODEL_REVISION_MISMATCH','The native assembly changed after the parameter preview. Request a fresh preview.');
     const handles = await this.registerArtifacts(task.task_id, prepared.artifacts);
     const refreshed = await this.taskStore.getTask(task.task_id, { includePrivate: true });
     const autoApprovalMode = serverPolicyAutoApprovalMode(prepared.plan, this.bridge.executionPolicy);
@@ -1105,6 +1192,7 @@ export class AgentGateway {
           existing_edit_plan: prepared.plan,
           ...(layoutEdit ? { layout_edit_plan: layoutEdit } : {}),
           ...(assetEdit ? { native_asset_edit: assetEdit } : {}),
+          ...(timberUpgrade ? { timber_upgrade: timberUpgrade.binding, timber_upgrade_operation_hash:sha256Canonical(timberUpgrade.operations) } : {}),
           ...(sourceProposal ? { source_proposal: sourceProposal.binding } : {}),
           ...(sourceVisualCorrection ? { source_visual_correction: sourceVisualCorrection.binding } : {}),
           ...(sourceDesignChange ? {
@@ -1117,6 +1205,7 @@ export class AgentGateway {
           kind: 'reviewed_existing_model_edit_proposal',
           ...(layoutEdit ? { layout_edit: layoutEdit.summary, layout_plan_hash: layoutEdit.plan_hash } : {}),
           ...(assetEdit ? { asset: assetEdit.asset_record, asset_verification_required: assetEdit.verification } : {}),
+          ...(timberUpgrade ? { timber_upgrade: timberUpgrade.binding, native_parameters: timberUpgrade.operations[0].parameters } : {}),
           plan_id: prepared.plan.plan_id,
           plan_hash: prepared.plan.plan_hash,
           model_revision: prepared.plan.model_revision,
@@ -1264,7 +1353,9 @@ export class AgentGateway {
     const binding = reviewedTaskAuthorizationBinding(task, this.bridge.executionPolicy);
     const plan = binding.plan;
     const runtime = plan.runtime;
-    const timeoutMs = boundedQueueTimeoutMs(task.inputs.timeout_ms, 30_000);
+    const timberAssembly = plan.dsl_document.operations.some(operation => operation.procedure_type === 'alma.timber.assembly');
+    const timeoutMs = task.private?.timber_upgrade ? timberUpgradeTimeout(task.inputs) :
+      boundedQueueTimeoutMs(task.inputs.timeout_ms, timberAssembly ? 300_000 : 30_000);
     if (runtime === 'queue' && !input.session_contract) {
       throw new AgentContractError('HANDSHAKE_REQUIRED', 'A fresh queue handshake must be supplied with the trusted approval before live execution.');
     }
@@ -1304,6 +1395,17 @@ export class AgentGateway {
         expected_model_key: plan.model_key,
         expected_model_revision: plan.model_revision
       });
+      if (task.private?.timber_upgrade) {
+        const actual = await prepareNativeTimberUpgrade({bridge:authorizedBridge,taskStore:this.taskStore}, task.inputs);
+        const previous = task.private.timber_upgrade;
+        const changed = task.private.timber_upgrade_operation_hash
+          ? sha256Canonical(actual.binding) !== sha256Canonical(previous) ||
+            sha256Canonical(actual.operations) !== task.private.timber_upgrade_operation_hash
+          : actual.binding.source_record_hash !== previous.source_record_hash || actual.binding.member.entity_path !== previous.member.entity_path;
+        if (changed) {
+          throw new AgentContractError('MODEL_REVISION_MISMATCH','The trusted conversion source changed after review.');
+        }
+      }
       if (task.state === 'awaiting_review') {
         task = await this.taskStore.transition(task.task_id, 'approved', {
           reason: 'trusted_approval_present',
@@ -1316,16 +1418,18 @@ export class AgentGateway {
         });
       }
       task = await this.taskStore.transition(task.task_id, 'executing', { reason: 'reviewed_edit_execution_started' });
+      let assemblyReceipt;
       const applied = await authorizedBridge.apply_reviewed_model_edit({
         runtime,
         timeoutMs,
         plan,
         trusted_commit_observer: async ({ applied, model_revision_after }) => {
-          await this.taskStore.recordTaskMutationReceipt({ taskId: task.task_id, claim,
+          assemblyReceipt = await this.taskStore.recordTaskMutationReceipt({ taskId: task.task_id, claim,
             binding: { plan_id: plan.plan_id, plan_hash: plan.plan_hash, model_key: plan.model_key,
               model_revision_before: plan.model_revision, model_revision_after, risk_level: plan.risk_level, runtime },
             bridgeReceipt: trustedBridgeReceipt({ runtime, nativeReceipt: applied.mutation_receipt }),
             finalizer: { version: TASK_MUTATION_FINALIZER_VERSION, kind: 'committed_assembly_replacement', applied_result: applied } });
+          return 'finalize_from_receipt';
         },
         approval_token: trustedApproval.approval_token,
         review: input.note ? { plan_id: plan.plan_id, note: input.note } : null,
@@ -1334,12 +1438,13 @@ export class AgentGateway {
         save_path: plan.execution_contract?.save_path ?? task.inputs.save_path,
         capture_view: plan.execution_contract?.capture_view ?? (task.inputs.capture_view === true)
       });
+      if (assemblyReceipt) return { assemblyReceipt };
       const postApply = await observeExistingModelEditExecutionState({
         bridge: authorizedBridge,
         plan,
         runtime,
         timeoutMs,
-        phase: 'gateway_post_apply',
+        phase: 'gateway_post_apply', native_bindings: applied.iteration?.native_procedure_bindings,
         expected_model_key: plan.model_key
       });
       return {
@@ -1349,7 +1454,7 @@ export class AgentGateway {
         post_apply_validation: postApply.summary
       };
     }));
-    const earlyReceipt = await this.taskStore.loadTaskMutationReceipt(task.task_id, { allowMissing: true });
+    const earlyReceipt = execution.assemblyReceipt ?? await this.taskStore.loadTaskMutationReceipt(task.task_id, { allowMissing: true });
     if (earlyReceipt) return this.finalizeReviewedMutationReceipt(earlyReceipt);
     const applied = execution.applied;
     applied.execution_target_validation ||= {
@@ -1433,12 +1538,17 @@ export class AgentGateway {
       if (['completed', 'awaiting_review'].includes(task.state)) return task;
       throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The mutation receipt task is not at a recoverable post-commit state.');
     }
+    const session = task.private?.late_timber_session || task.inputs.session_contract
+      || receipt.finalizer.applied_result?.assembly_document_binding;
+    const needsOriginalSession = task.private?.late_timber_claim_id
+      || (receipt.finalizer.kind === 'committed_assembly_replacement' && session?.document_id && session?.session_id);
     const finalization = await observeExistingModelEditExecutionState({
       bridge: this.bridge,
       plan,
       runtime: receipt.runtime,
-      timeoutMs: boundedQueueTimeoutMs(task.inputs.timeout_ms, 120_000),
-      phase: 'finalization',
+      timeoutMs: task.private?.timber_upgrade ? timberUpgradeTimeout(task.inputs) : boundedQueueTimeoutMs(task.inputs.timeout_ms, 120_000),
+      phase: 'finalization', native_bindings: receipt.finalizer.applied_result?.iteration?.native_procedure_bindings,
+      expected_document_binding: needsOriginalSession ? session : undefined,
       expected_model_key: receipt.model_key,
       expected_model_revision: receipt.model_revision_after
     });
@@ -1657,6 +1767,27 @@ export class AgentGateway {
       if (!deliveryTaskId) throw new AgentContractError('MODEL_IDENTITY_MISMATCH', 'Open model identity differs from the trusted creation baseline. To continue an unchanged server delivery, include inputs.saved_delivery_task_id.');
       record = await resumeSavedDefinitionParameterSource({ gateway: this, sourceTask, deliveryTaskId, adoption, modelGraph: graph });
     }
+    let family=sourceTask.private?.common_task?.preflight?.native_procedure?.family;
+    if(!family && record.entries.every(entry=>entry.source?.task?.kind==='traditional_timber')) {
+      const observed=[...(adoption.entities||[]),...(adoption.recursive_index||[])];
+      const selected=request.targets||[];
+      if(selected.length && selected.every(target=>observed.some(e=>e.native_procedure?.procedure_type==='alma.timber.yf_dian.hall' &&
+        (target.entity_path ? target.entity_path===e.entity_path : [e.reference,e.id,e.persistent_id].includes(target.target_id)))))
+        family='alma.timber.yf_dian.hall';
+    }
+    if(runtime==='queue' && ['alma.timber.assembly','alma.timber.yf_dian.hall'].includes(family)) {
+      const nativeChange=genericProposalForObservedRoot(record,request,adoption,family);
+      if(!nativeChange)throw new AgentContractError('MODEL_REVISION_MISMATCH','The original native assembly root is unavailable.');
+      const binding={...nativeChange,source_record_hash:record.source_record_hash,creation_task_id:request.creation_task_id,
+        model_revision:graph.model_revision,model_key:record.model_key};
+      return this.taskStore.transition(task.task_id,'completed',{reason:'native_assembly_parameter_plan',patch:{
+        private:{...task.private,native_assembly_change:binding},
+        result:{kind:'native_assembly_parameter_plan',operations:binding.operations,affected_paths:binding.affected_paths,
+          migrations:binding.migrations,execution_started:false,quality_accepted:false},
+        next_action:{action:'start_reviewed_existing_model_edit',tool:'start_agent_task',arguments:{
+          intent:'reviewed_existing_model_edit',instruction:task.instruction,idempotency_key:task.task_id+'-native-review',
+          inputs:{runtime:'queue',native_assembly_plan:task.task_id,save_model:false}}}}});
+    }
     const edit = planDefinitionParameterEdit({ sourceRecord: record, currentModelGraph: graph, request, taskId: task.task_id,
       iteration: record.parameter_revision, instruction: task.instruction });
     const artifactDir = path.join(this.taskStore.rootDir, 'task-artifacts', task.task_id, 'parameter-edit');
@@ -1685,7 +1816,11 @@ export class AgentGateway {
       if (creation.round.iteration !== 0 || task.private.common_task?.source_hash !== sha256Canonical(task.inputs.task)) throw new AgentContractError('INVALID_ARGUMENT', 'Only the unchanged initial common-task source can establish a parameter baseline.');
       const committedRevision = creation.round.snapshot?.model_revision;
       if (creation.runtime === 'queue' && (!committedRevision || creation.round.snapshot.model_revision_complete !== true)) throw new AgentContractError('MODEL_REVISION_INCOMPLETE', 'Creation has no complete committed native revision for an immediate parameter baseline.');
-      const rootIds = compileModelAccessibilityTask(task.inputs.task).bundle.part_graph.roots.map(root => creation.identity_map[root.instance_id || root.part_id]);
+      // The validated preflight already contains the placements that produced the committed graph.
+      // Older task records may predate stored normalized placements.
+      const roots = task.private.common_task.preflight?.normalized?.instances ??
+        compileModelAccessibilityTask(task.inputs.task).bundle.part_graph.roots;
+      const rootIds = roots.map(root => creation.identity_map[root.instance_id || root.part_id]);
       const recursiveLimit = boundedRecursiveLimit(task.inputs.recursive_limit, this.bridge.executionPolicy, 5000);
       const adoption = creation.runtime === 'queue' && ['traditional_timber','traditional_assembly'].includes(task.inputs.task.kind) ? await adoptAssemblySummary({ bridge: this.bridge, recursiveLimit,
         timeoutMs: task.inputs.task.kind==='traditional_timber'?Math.max(900_000, boundedQueueTimeoutMs(task.inputs.timeout_ms, 120_000)):boundedQueueTimeoutMs(task.inputs.timeout_ms,120_000),
@@ -2696,6 +2831,106 @@ export class AgentGateway {
     }
   }
 
+  async resumeLateTimberUpgrade(task, claim, {session, captureOnly = false} = {}) {
+    const taskId = task.task_id;
+    try {
+      const plan = task.private.existing_edit_plan, binding = task.private.timber_upgrade;
+      const op = plan?.dsl_document?.operations?.[0];
+      const managedRoot = reviewedTimberRootUpdate(plan);
+      const timeoutMs = managedRoot ? boundedQueueTimeoutMs(task.inputs.timeout_ms, 120_000) : timberUpgradeTimeout(task.inputs);
+      const reviewedAttach = op?.op === 'native_procedure_attach' && binding
+        && op.entity_path === binding.member?.entity_path && plan.model_key === binding.model_key
+        && plan.model_revision === binding.model_revision;
+      if (!op || plan.dsl_document.operations.length !== 1 || existingModelEditPlanHash(plan) !== plan.plan_hash
+        || plan.task_id !== taskId || plan.runtime !== 'queue' || task.intent !== 'reviewed_existing_model_edit'
+        || plan.execution_contract?.save_model !== false || plan.execution_contract?.capture_view
+        || !(reviewedAttach || managedRoot)) {
+        throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The stored timber edit plan changed before recovery.');
+      }
+      let receipt = await this.taskStore.loadTaskMutationReceipt(taskId, {allowMissing: true, claimRecord: claim.record});
+      if (task.state === 'failed') {
+        const requestId = task.last_error?.details?.queue_request?.request_id;
+        const adoptionArtifact = task.artifacts.find(a => a.label === 'adoption_index');
+        const artifactDir = path.join(this.taskStore.rootDir, 'task-artifacts', taskId);
+        const beforePath = path.join(artifactDir, 'prepare', 'adoption-index.json');
+        const reviewArtifact = path.join(artifactDir, 'apply', 'review-decision.json');
+        if (!adoptionArtifact || task.private.artifact_paths[adoptionArtifact.handle] !== beforePath) {
+          throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The original conversion baseline is missing.');
+        }
+        const before = JSON.parse(await fs.readFile(beforePath, 'utf8'));
+        const {authorization, ...review} = JSON.parse(await fs.readFile(reviewArtifact, 'utf8'));
+        // Historical update tasks retained their native document/session in the
+        // server-owned preparation artifact. New timeouts also retain the
+        // session from the authenticated submit for an independent cross-check.
+        const original = task.private.late_timber_session || session || task.inputs.session_contract;
+        if (!before.session_id || !before.document_id || (!original && !managedRoot)
+          || (managedRoot && (before.recursive_truncated !== false || before.recursive_root_paths?.length !== 1
+            || before.recursive_root_paths[0] !== op.entity_path
+            || !before.recursive_index?.some(row => row.entity_path === op.entity_path)))
+          || (original && (before.session_id !== original.session_id || before.document_id !== original.document_id
+            || (original.model_revision && original.model_revision !== plan.model_revision)))
+          || !before.read_only || !before.assembly_projection_complete || before.model_revision_complete !== true
+          || before.model_revision !== plan.model_revision || modelKeyForIdentity(modelIdentityForAdoption(before)) !== plan.model_key
+          || review.status !== 'approved' || review.plan_id !== plan.plan_id || !authorization?.mode
+          || review.authorization_mode !== authorization.mode || review.reviewer !== authorization.approved_by
+          || !(Date.parse(review.approved_at) <= Number(requestId?.split('-')[1]))) {
+          throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The original document baseline or approved review does not match the conversion.');
+        }
+        const runtime = this.bridge.selectRuntime('queue', {timeoutMs});
+        receipt = await runtime.consumeLateTimberUpgrade({requestId, operation: op,
+          startedAt: task.history.find(entry => entry.reason === 'reviewed_edit_execution_started')?.at,
+          persist: snapshot => {
+            if (!nativeProcedureMatchesReviewedParameters(snapshot.native_procedure_results[0].native_procedure, op)) {
+              throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The committed native parameters differ from the reviewed conversion.');
+            }
+            const applied = committedAssemblyResult({plan, adoption: before, authorization, review, reviewArtifact,
+              snapshot, receipt: snapshot.mutation_receipt});
+            return this.taskStore.recordLateTimberUpgrade({taskId, claim, requestId,
+              binding: {plan_id: plan.plan_id, plan_hash: plan.plan_hash, model_key: plan.model_key, model_revision_before: plan.model_revision,
+                model_revision_after: snapshot.model_revision, risk_level: plan.risk_level, runtime: 'queue'},
+              bridgeReceipt: trustedBridgeReceipt({runtime: 'queue', nativeReceipt: snapshot.mutation_receipt}),
+              finalizer: {version: TASK_MUTATION_FINALIZER_VERSION, kind: 'committed_assembly_replacement', applied_result: applied}});
+          }});
+        // Capturing a late commit can run after the document closes. Publish
+        // that fact now. The next ordinary resume verifies the original model.
+        task = await this.taskStore.getTask(taskId);
+        return createResultEnvelope({task, data: {mutation_receipt: {receipt_id: receipt.receipt_id,
+          status: 'committed_pending_finalization'}}, idempotentReplay: true});
+      }
+      if (!receipt || task.private.late_timber_claim_id !== path.basename(claim.filePath, '.json')) {
+        throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The original conversion claim has no matching durable receipt.');
+      }
+      if (captureOnly && managedRoot && task.state === 'verifying') {
+        return createResultEnvelope({task: await this.taskStore.getTask(taskId), data: {mutation_receipt: {receipt_id: receipt.receipt_id,
+          status: 'committed_pending_finalization'}}, idempotentReplay: true});
+      }
+      // A crash after the ledger and task were durable can leave the same
+      // original response on disk. Check its revision and receipt before removal.
+      const requestId = claim.record.response?.error?.details?.queue_request?.request_id;
+      if (task.state === 'verifying' && requestId) {
+        const runtime = this.bridge.selectRuntime('queue', {timeoutMs});
+        await runtime.consumeLateTimberUpgrade({requestId, operation: op, allowMissing: true,
+          startedAt: task.history.find(entry => entry.reason === 'reviewed_edit_execution_started')?.at,
+          persist: snapshot => {
+            if (snapshot.model_revision !== receipt.model_revision_after
+              || sha256Canonical(snapshot.mutation_receipt) !== sha256Canonical(receipt.bridge_receipt.native_receipt)
+              || !nativeProcedureMatchesReviewedParameters(snapshot.native_procedure_results[0].native_procedure, op)) {
+              throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The remaining response conflicts with the durable conversion receipt.');
+            }
+          }});
+      }
+      task = await this.finalizeReviewedMutationReceipt(receipt);
+      const response = createResultEnvelope({task: await this.taskStore.getTask(taskId), data: responseData(task), idempotentReplay: true});
+      await this.taskStore.completeTaskOperation({filePath: claim.filePath, record: claim.record}, taskId, {response});
+      return response;
+    } catch (error) {
+      // An unrelated or missing response must leave the genuine failure and
+      // its exact request id available for a subsequent recovery attempt.
+      return createResultEnvelope({task: await this.taskStore.getTask(taskId), ok: false, error,
+        nextAction: {action: 'resume_agent_task', task_id: taskId}, idempotentReplay: true});
+    }
+  }
+
   async recoverLateTimberCreation(task) {
     const creation = task.private.creation;
     if (sha256Canonical(task.inputs.code) !== creation.round.source_hash) throw new AgentContractError('ARTIFACT_INTEGRITY_ERROR', 'The frozen creation source changed before recovery.');
@@ -3121,6 +3356,9 @@ export class AgentGateway {
             details: {
               task_id: task.task_id,
               task_state: task.state,
+              ...(error?.code ? { finalization_code: error.code } : {}),
+              ...(error?.code === 'MODEL_REVISION_MISMATCH' && error.details?.phase
+                ? { revision_phase: error.details.phase, expected_revision: error.details.expected, observed_revision: error.details.actual } : {}),
               ...(receipt?.receipt_id ? { receipt_id: receipt.receipt_id } : {})
             }
           }
@@ -3202,10 +3440,15 @@ export class AgentGateway {
   async failTask(task, error) {
     let current = await this.taskStore.getTask(task.task_id, { includePrivate: true });
     const original = normalizeAgentError(error);
+    const lateTimber = current.private?.late_timber_claim_id && error.queue_request?.method === 'build_model'
+      && error.queue_request.observed_response === false;
     const normalized = mutationMayHaveStarted(current) && original.code === 'INTERNAL_ERROR'
       ? normalizeAgentError(new AgentContractError(
           'MUTATION_EXECUTION_FAILED',
-          'Execution failed after model mutation may have started. Inspect the active model and failure evidence before starting a new task.'
+          lateTimber ? 'The approved native edit may still commit. Resume this task to check its original response.'
+            : 'Execution failed after model mutation may have started. Inspect the active model and failure evidence before starting a new task.',
+          error.queue_request ? {details: {queue_request: error.queue_request, outcome_unknown: true},
+            ...(lateTimber && {nextAction: {action: 'resume_agent_task', task_id: current.task_id}})} : {}
         ))
       : original;
     if (!['completed', 'failed', 'cancelled', 'expired'].includes(current.state)) {

@@ -23,6 +23,7 @@ export function modelInfoFromSnapshot(snapshot, { runtime = 'mock', sourcePath =
     material_names: snapshot.material_names || [],
     component_definitions: snapshot.component_definitions || [],
     component_definition_summaries: snapshot.component_definition_summaries || [],
+    ...(snapshot.native_procedures ? { native_procedures: snapshot.native_procedures } : {}),
     classification_schemas: snapshot.classification_schemas || [],
     tags: snapshot.tags || [],
     scenes: snapshot.scenes || []
@@ -65,6 +66,7 @@ export function entityListFromSnapshot(snapshot, options = {}) {
     tag: item.tag,
     classification: item.classification,
     native_classification: item.native_classification,
+    ...(item.native_procedure ? { native_procedure: item.native_procedure } : {}),
     attributes: item.attributes,
     texture_transform: item.texture_transform,
     face_uvs: item.face_uvs,

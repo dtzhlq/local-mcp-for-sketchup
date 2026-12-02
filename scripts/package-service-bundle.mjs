@@ -14,6 +14,16 @@ const repoRoot = path.resolve(path.dirname(scriptPath), '..');
 const productId = 'local-mcp-for-sketchup';
 const nodeVersion = '24.18.0';
 export const serviceBundleRuntimeDirectories = Object.freeze(['src', 'schema', 'sketchup_plugin', 'data/traditional-timber']);
+export const serviceBundleExampleFiles = Object.freeze(['examples/native-procedures/external_square.rb']);
+export const serviceBundleQaFiles = Object.freeze([
+  'scripts/qa-native-procedure-creation.mjs',
+  'scripts/qa-host/desktop-observers.rb',
+  'scripts/traditional-timber/native-yf-dian-fixture.mjs',
+  'scripts/traditional-timber/qa-native-yf.mjs',
+  'scripts/traditional-timber/qa-yf-receipt.mjs',
+  'scripts/traditional-timber/qa-native-families.mjs',
+  'scripts/traditional-timber/qa-yf-measure.rb'
+]);
 const lgpl = Object.freeze({
   url: 'https://raw.githubusercontent.com/spdx/license-list-data/5bf6d9610255540bfbee6890765a616042bf1e11/text/LGPL-3.0-or-later.txt',
   sha256: '996af0513df21f7496288951c41428a03c174e9e4a9d63665c57d670f845ccb1'
@@ -140,6 +150,8 @@ export async function packageServiceBundle({
       version: plan.version,
       target: targetId,
       sketchup_major: 2026,
+      sketchup_majors: [2026, 2027],
+      timber_rule_worker: 'app/src/traditional-timber/native-rule-worker.mjs',
       release_candidate: plan.candidate,
       release_artifact: false,
       entrypoint: {
@@ -197,10 +209,18 @@ export async function packageServiceBundle({
   }
 }
 
-async function copyRuntimeSource(sourceRoot, bundleRoot) {
+export async function copyRuntimeSource(sourceRoot, bundleRoot) {
   const appRoot = path.join(bundleRoot, 'app');
   for (const directory of serviceBundleRuntimeDirectories) {
     await copyTree(path.join(sourceRoot, directory), path.join(appRoot, directory));
+  }
+  for (const file of [...serviceBundleExampleFiles, ...serviceBundleQaFiles,
+    'bin/local-mcp-for-sketchup.mjs',
+    'scripts/prepare-single-image-pbr.mjs',
+    'docs/staged-pbr-package.md',
+    'docs/examples/photo-pbr-hdri.md'
+  ]) {
+    await copyFileNew(path.join(sourceRoot, file), path.join(appRoot, file));
   }
   for (const file of ['package-lock.json']) {
     await copyFileNew(path.join(sourceRoot, file === 'package-lock.json' ? 'release/public-package-lock.json' : file), path.join(appRoot, file));
@@ -454,7 +474,11 @@ export async function createArchive(bundleRoot, artifactPath, extension) {
   if (extension === 'tar.gz') {
     const tarPath = path.join(parent, `.${productId}-${crypto.randomUUID()}.tar`);
     try {
-      await runChecked('tar', ['-cf', tarPath, '-C', parent, rootName]);
+      // Exclude build-host attributes from both AppleDouble files and pax headers.
+      const metadataOptions = process.platform === 'darwin' ? ['--no-xattrs'] : [];
+      await runChecked('tar', [...metadataOptions, '-cf', tarPath, '-C', parent, rootName], {
+        env: { ...process.env, COPYFILE_DISABLE: '1' }
+      });
       await pipeline(
         createReadStream(tarPath),
         createGzip({ level: 9 }),
@@ -503,7 +527,8 @@ async function normalizeTree(root, timestamp) {
       for (const name of (await fs.readdir(current)).sort()) await visit(path.join(current, name));
       await fs.chmod(current, 0o755);
     } else if (stat.isFile()) {
-      const executable = current.endsWith(`${path.sep}node`) || current.endsWith(`${path.sep}node.exe`);
+      const executable = current.endsWith(`${path.sep}node`) || current.endsWith(`${path.sep}node.exe`) ||
+        current === path.join(root, 'app', 'bin', 'local-mcp-for-sketchup.mjs');
       await fs.chmod(current, executable ? 0o755 : 0o644);
     } else {
       throw codedError('SERVICE_BUNDLE_SOURCE_REJECTED', `Bundle contains a special file: ${current}`);
@@ -513,9 +538,9 @@ async function normalizeTree(root, timestamp) {
   await visit(root);
 }
 
-async function runChecked(command, args, { cwd = repoRoot } = {}) {
+async function runChecked(command, args, { cwd = repoRoot, env = process.env } = {}) {
   await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio: 'inherit' });
+    const child = spawn(command, args, { cwd, env, stdio: 'inherit' });
     child.once('error', reject);
     child.once('close', (code, signal) => {
       if (signal) reject(codedError('SERVICE_BUNDLE_COMMAND_SIGNAL', `${command} stopped by ${signal}`));

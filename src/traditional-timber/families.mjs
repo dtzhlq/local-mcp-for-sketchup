@@ -11,7 +11,7 @@ export const TRADITIONAL_FAMILIES=Object.freeze({
   beam_purlin:{parameters:['start_mm','end_mm','width_mm','height_mm'],ports:['start','end','bearing']},
   roof_unit:{parameters:['type','storeys','plan_sides','rise_mm','eave_projection_mm','eave_lift_mm','rafter_width_mm','rafter_height_mm','rafter_spacing_mm','board_thickness_mm','tile_pitch_mm','tile_length_mm','tile_thickness_mm','tile_detail'],ports:['bearing','roof_surface','eave_line']},
   eave_unit:{parameters:[],ports:['roof_surface','eave_line']},
-  bracket_or_seat:{parameters:['type','width_mm','depth_mm','height_mm'],ports:['bearing','top']},
+  bracket_or_seat:{parameters:['type','width_mm','depth_mm','height_mm','segment_id','station_index','side'],ports:['bearing','top']},
   enclosure_opening:{parameters:['segment_id','bay_index','side','width_mm','height_mm','thickness_mm','opening','opening_width_mm','opening_height_mm','opening_base_mm'],ports:['base','top','opening']},
   joinery_panel:{parameters:['type','open_angle_deg','segment_id','bay_index','side','width_mm','height_mm','thickness_mm','base_mm','frame_width_mm','bars'],ports:['base','top']},
   rail_seat:{parameters:['type','side','height_mm','depth_mm','thickness_mm'],ports:['base','ends']},
@@ -220,6 +220,16 @@ export function buildFamily(b,part,c) {
   if(type==='none')return makeResult(part,null,{},{simplification:'no bracket selected'});
   if(type!=='simple_seat')assemblyError('NEEDS_REFERENCE','Named historical bracket requires a compatible frozen local rule; decorative supports are not Song puzuo.');
   if(!c.frame)assemblyError('PARAMETER_DEPENDENCY','Simple seats need a frame.');
-  const w=finite(p,'width_mm',240),d=finite(p,'depth_mm',240),h=finite(p,'height_mm',70),meshes=c.layout.columns.map(v=>boxMesh(plus(v.point,[-w/2,-d/2,c.frame.height-h]),[w,d,h]));
+  let columns=c.layout.columns;
+  if(['segment_id','station_index','side'].some(key=>Object.hasOwn(p,key))){
+    const segment=c.layout.segments.find(s=>s.id===p.segment_id);
+    const station=Number.isInteger(p.station_index)&&segment?.stations[p.station_index];
+    if(!station||![-1,1].includes(p.side)||part.origin_mm||part.rotation_z_deg)
+      assemblyError('INVALID_ARGUMENT','An individual simple seat requires a known segment_id, literal station_index and side +1/-1.');
+    columns=columns.filter(col=>col.station_id===station.id&&col.side===p.side);
+    if(columns.length!==1)assemblyError('PARAMETER_DEPENDENCY','The individual seat must resolve exactly one column.');
+  }
+  const w=finite(p,'width_mm',240),d=finite(p,'depth_mm',240),h=finite(p,'height_mm',70);
+  const meshes=columns.map(v=>boxMesh(plus(v.point,[-w/2,-d/2,c.frame.height-h]),[w,d,h]));
   return makeResult(part,b.group(part.id,()=>[b.mesh(`${part.id}-body`,mergeMeshes(meshes),'simple_seat','Detail_Oak','decorative engineering lap; not historical bracket')],'seat'),{bearing:{kind:'frame_support',frame_id:c.frame.id,height:c.frame.height},top:{kind:'frame_support',frame_id:c.frame.id,height:c.frame.height}},{resolved_parameters:{...p,width_mm:w,depth_mm:d,height_mm:h}});
 }

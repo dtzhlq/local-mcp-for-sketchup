@@ -12,10 +12,14 @@ assert.ok(entry.includes('https://api.github.com/repos/dtzhlq/local-mcp-for-sket
 assert.ok(entry.includes('draft=false') && entry.includes('prerelease=false'));
 assert.ok(entry.includes('releases?per_page=30'));
 assert.ok(entry.includes('windows-install.v1.json'));
-assert.ok(entry.includes(`**v${PRODUCT_VERSION}**`));
+// A source candidate can advance while the public installation example still points to the last release.
+const publishedExampleVersion = '0.4.2';
+assert.ok(entry.includes(`**v${publishedExampleVersion}**`));
+assert.ok(entry.includes(`**${PRODUCT_VERSION} local candidate**`));
+assert.ok(!entry.includes(`releases/download/v${PRODUCT_VERSION}/`));
 assert.ok(entry.includes(`${TOOL_NAMES.length} tools`));
 for (const document of [entry, readme, install]) {
-  assert.ok(document.includes(`v${PRODUCT_VERSION}-windows-preview.1`));
+  assert.ok(document.includes(`v${publishedExampleVersion}-windows-preview.1`));
   assert.doesNotMatch(document, /v0\.2\.0-windows-preview\.1/);
 }
 const allowlist = await read('release/public-source-allowlist.txt');
@@ -23,6 +27,9 @@ assert.ok(allowlist.includes('.gitattributes'));
 assert.ok(allowlist.includes('.github/workflows/windows-bundle.yml'));
 assert.ok(allowlist.includes('scripts/verify-windows-installed-bundle.mjs'));
 assert.ok(entry.includes('release_acceptance=false'));
+assert.ok(entry.includes('SERVICE_BUNDLE_VERSION_INVALID'));
+assert.ok(entry.includes('--release-manifest <verified-manifest> --sketchup-year <selected-year>'));
+assert.ok(entry.includes('local-mcp-for-sketchup-2027') && entry.includes('ALMA_SKETCHUP_HOST_YEAR=2027'));
 assert.ok(entry.includes('node/node.exe'));
 assert.ok(entry.includes('already explicitly chose the Windows preview'));
 assert.ok(entry.includes('live SketchUp connection/model save/reopen have not been verified'));

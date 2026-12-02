@@ -72,6 +72,12 @@ class FakeTransactionModel
 end
 
 serialization_model = FakeTransactionModel.new
+def serialization_model.abort_operation
+  directory = File.join(AlmaSketchupMCP::STATE_DIR, 'audit', 'transaction-failures')
+  observed = Dir.glob(File.join(directory, '*.json')).map { |file| JSON.parse(File.read(file)) }
+  @failure_journal_preceded_abort = observed.any? { |entry| entry['operation'] == 'Serialization Probe' && entry['abort_succeeded'].nil? }
+  super
+end
 serialization_candidate = nil
 serialization_error = assert_raises(AlmaSketchupMCP::QueueOperationError, 'non-JSON result must fail before commit') do
   AlmaSketchupMCP.with_atomic_model_transaction(serialization_model, 'Serialization Probe') do
@@ -79,6 +85,7 @@ serialization_error = assert_raises(AlmaSketchupMCP::QueueOperationError, 'non-J
     serialization_candidate = { 'snapshot' => { 'invalid_number' => Float::NAN } }
   end
 end
+assert_equal(true, serialization_model.instance_variable_get(:@failure_journal_preceded_abort), 'original failure must be durable before native undo')
 assert_equal('before', serialization_model.value, 'serialization failure must restore the pre-operation value')
 assert_equal([['start', 'Serialization Probe', true], ['abort']], serialization_model.events, 'serialization failure must abort without attempting commit')
 assert_equal('precommit_serialization', serialization_error.details['phase'], 'serialization failure must identify its precommit phase')
@@ -298,7 +305,8 @@ AlmaSketchupMCP.define_singleton_method(:dispatch, original_dispatch)
 
 report = {
   ok: true,
-  tests: 49,
+  tests: 50,
+  failure_journal_precedes_abort: true,
   precommit_serialization_abort: true,
   boolean_precommit_failure_classified: true,
   untrusted_failure_text_suppressed: true,

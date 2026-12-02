@@ -75,4 +75,33 @@ class ComponentDefinitionReplacementTest < Minitest::Test
       assert_raises(RuntimeError) { AlmaSketchupMCP.replace_component_definition(model, { 'definition' => 'new-version' }) }
     end
   end
+
+  def test_all_three_counts_share_one_per_snapshot_definition_walk
+    point = Struct.new(:x, :y, :z)
+    vertex = Struct.new(:position)
+    make_edge = lambda do |offset|
+      edge = Sketchup::Edge.new
+      vertices = [offset, offset + 1].map { |x| vertex.new(point.new(x, 0, 0)) }
+      edge.define_singleton_method(:vertices) { vertices }
+      edge
+    end
+    leaf = [Sketchup::Face.new, make_edge.call(0), make_edge.call(1)]
+    reads = 0
+    leaf.define_singleton_method(:each) { |&block| reads += 1; super(&block) }
+    definition = Struct.new(:entities, :persistent_id).new(leaf, 999)
+    roots = [Sketchup::ComponentInstance.new(definition), Sketchup::ComponentInstance.new(definition)]
+    assert_equal [2, 4, 6], AlmaSketchupMCP.snapshot_geometry_counts(roots, {}, roots)
+    assert_equal 1, reads
+    leaf << make_edge.call(2)
+    assert_equal [2, 6, 8], AlmaSketchupMCP.snapshot_geometry_counts(roots, {}, roots)
+    assert_equal 2, reads
+  end
+
+  def test_distinct_definitions_without_persistent_ids_remain_separate
+    definitions = [1, 2].map do |count|
+      Struct.new(:entities, :persistent_id).new(Array.new(count) { Sketchup::Face.new }, nil)
+    end
+    roots = definitions.map { |definition| Sketchup::ComponentInstance.new(definition) }
+    assert_equal [3, 0, 0], AlmaSketchupMCP.snapshot_geometry_counts(roots, {}, roots)
+  end
 end

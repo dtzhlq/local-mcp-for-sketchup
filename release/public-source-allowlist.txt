@@ -89,3 +89,26 @@ docs/CHINA_DISTRIBUTION.md
 scripts/qa-workflow-improvements-layout.mjs
 scripts/qa-workflow-improvements-native.mjs
 scripts/qa-workflow-improvements-structure.mjs
+
+# SketchUp desktop API documentation and reproducible current-model probes
+docs/desktop-2027-modeling.md
+docs/native-procedures-2027.md
+docs/native-procedures-validation-2026-11-02.md
+examples/desktop-2027/
+scripts/qa-desktop-host.mjs
+scripts/qa-desktop-documents.mjs
+scripts/qa-native-exchange-2027.rb
+scripts/qa-prepare-exchange-2027.py
+scripts/qa-compare-exchange-2027.py
+scripts/qa-trimbim-tracking.py
+scripts/qa-native-procedures.mjs
+scripts/qa-native-procedure-gateway.mjs
+scripts/qa-native-procedure-creation.mjs
+scripts/qa-host/
+examples/native-procedures/
+
+# 0.5.0 local material preparation and native scene review
+scripts/prepare-single-image-pbr.mjs
+docs/staged-pbr-package.md
+docs/examples/photo-pbr-hdri.md
+docs/CANDIDATE_0.5.0.md

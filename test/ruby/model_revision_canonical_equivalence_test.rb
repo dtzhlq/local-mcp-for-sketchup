@@ -56,4 +56,38 @@ class ModelRevisionCanonicalEquivalenceTest < Minitest::Test
       assert_equal JSON.generate(expected), JSON.generate(AlmaSketchupMCP.revision_canonical_ring(points))
     end
   end
+
+  def test_shared_xyz_sort_keys_preserve_edge_triangle_and_hole_bytes
+    bridge = AlmaSketchupMCP
+    keys = {}
+    # Ruby numeric equality and JSON byte order differ for these coordinates.
+    points = [[1, 0, 0], [1.0, -0.0, 0.0], [10, 0, 0], [2, 0, 0],
+              [0.0.next_float, 0, 0], [Float::INFINITY, 0, 0], [2, 0, 0]]
+    normalized = points.map { |point| bridge.revision_canonical_value(point) }
+    before = Marshal.dump(points)
+    [[], [0], [3, 1], [1, 3], [6, 3], [0, 1], [5, 2], [4, 3, 0]].each do |indices|
+      endpoints = points.values_at(*indices)
+      expected = normalized.values_at(*indices).sort_by { |point| JSON.generate(point) }
+      result = bridge.revision_canonical_geometry_summary({'type'=>'edge', 'endpoints'=>endpoints}, keys)
+      assert_equal JSON.generate(expected), JSON.generate(result['endpoints'])
+    end
+    rings = [[3, 0, 1], [6, 3, 2], [4, 5, 0], [2, 1, 4, 3]].map { |indices| points.values_at(*indices) }
+    expected = rings.map do |ring|
+      seq = ring.map { |point| bridge.revision_canonical_value(point) }
+      [seq,seq.reverse].flat_map { |order| seq.size.times.map { |i| order.rotate(i) } }.min_by { |order| JSON.generate(order) }
+    end
+    result = bridge.revision_canonical_geometry_summary({'type'=>'face', 'outer_loop'=>rings.first, 'holes'=>rings.drop(1)}, keys)
+    assert_equal JSON.generate(expected.first), JSON.generate(result['outer_loop'])
+    assert_equal JSON.generate(expected.drop(1).sort_by { |ring| JSON.generate(ring) }), JSON.generate(result['holes'])
+    assert_equal before, Marshal.dump(points)
+
+    limit = bridge::MODEL_REVISION_POINT_KEY_LIMIT
+    (limit + 1).times do |index|
+      point = [index + 10, 2.0, 3]
+      assert_equal JSON.generate(point), bridge.revision_point_sort_key(point,keys)
+    end
+    assert_operator keys.size, :<=, limit
+    assert_equal '[1,0,0]', bridge.revision_point_sort_key(normalized[0],keys)
+    assert_equal '[1.0,0.0,0.0]', bridge.revision_point_sort_key(normalized[1],keys)
+  end
 end

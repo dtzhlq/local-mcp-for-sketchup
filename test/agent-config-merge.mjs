@@ -23,6 +23,24 @@ assert.throws(
   (error) => error?.code === 'AGENT_CONFIG_CONFLICT'
 );
 
+const id2027 = 'local-mcp-for-sketchup-2027';
+const spec2027 = stdioServerSpec({nodePath:'/bundle/node',serverPath:'/bundle/app/server.mjs',sketchUpYear:2027});
+const join2027 = text => mergeCodexToml(text, spec2027, {serverId:id2027});
+const both = join2027(codexMerged.text).text;
+const quoted = both.replace(`[mcp_servers.${id2027}]`, `[ 'mcp_servers' . "${id2027}" ] # preserved`);
+assert.equal(join2027(quoted).changed, false);
+assert.equal(join2027(quoted).text, quoted);
+for (const existing of [
+  `[mcp_servers."${id2027}"]\ncommand = "other"\n`,
+  `[mcp_servers]\n'${id2027}' = {command = "other"}\n`,
+  `mcp_servers.'${id2027}'.command = "other"\n`,
+  `mcp_servers = {"${id2027}" = {command = "other"}}\n`,
+  `[mcp_servers."${id2027}".env]\nROUTE = "2026"\n`,
+  both + `[mcp_servers.'${id2027}'.env]\nVARIABLE = "value"\n`
+]) assert.throws(() => join2027(existing), {code:'AGENT_CONFIG_CONFLICT'});
+const example = `instructions = """\n[mcp_servers."${id2027}"]\n"""\n# [mcp_servers.${id2027}]\n`;
+assert.ok(join2027(example).text.startsWith(example));
+
 const jsonOriginal = JSON.stringify({
   theme: 'dark',
   mcpServers: {

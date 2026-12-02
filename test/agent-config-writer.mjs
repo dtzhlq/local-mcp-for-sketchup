@@ -34,6 +34,24 @@ const idempotent = await mergeAgentConfigFile({
 assert.equal(idempotent.changed, false);
 assert.equal(idempotent.backup_path, null);
 
+// Both installers must be able to report success only if both years survive.
+// Exercise the absent and the existing file, including writes in the same ms.
+for (const existing of [false, true]) {
+  const target = path.join(root, existing ? 'existing.toml' : 'fresh.toml');
+  if (existing) await fs.writeFile(target, 'model = "original"\n');
+  const install = year => mergeAgentConfigFile({
+    configPath: target,
+    expectedParent: root,
+    now: () => new Date('2026-11-30T00:00:00.000Z'),
+    merge: text => mergeCodexToml(text, spec, { serverId: `sketchup-${year}` })
+  });
+  await Promise.all([install(2026), install(2027)]);
+  const joined = await fs.readFile(target, 'utf8');
+  for (const year of [2026, 2027]) assert.ok(joined.includes(`[mcp_servers.sketchup-${year}]`));
+  if (existing) assert.ok(joined.startsWith('model = "original"\n'));
+}
+assert.equal((await fs.readdir(root)).some(name => name.includes('.local-mcp-claim-')), false);
+
 const outside = path.join(os.tmpdir(), 'outside-local-mcp-config.toml');
 await assert.rejects(
   mergeAgentConfigFile({

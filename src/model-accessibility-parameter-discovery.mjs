@@ -23,10 +23,15 @@ async function writeEntry(store, key, id, value) {
   await fs.writeFile(temporary, JSON.stringify(signed), { flag: 'wx', mode: 0o600 });
   await fs.rename(temporary, file);
 }
-async function readEntries(store, key) {
-  const dir = directory(store, key), files = await fs.readdir(dir).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+async function readEntries(store, key, limit = Infinity) {
+  const dir = directory(store, key);
+  const handle = await fs.opendir(dir).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   const entries = [];
-  for (const file of files.filter(name => /^task_[a-f0-9-]+\.json$/.test(name))) {
+  if (!handle) return entries;
+  for await (const item of handle) {
+    const file = item.name;
+    if (!/^task_[a-f0-9-]+\.json$/.test(file)) continue;
+    if (entries.length >= limit) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'This document has more indexed creation sources than the selection lookup limit.');
     const stat = await fs.lstat(path.join(dir, file)); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) fail('Invalid private parameter source index file.');
     const { integrity_hmac, ...core } = JSON.parse(await fs.readFile(path.join(dir, file), 'utf8'));
     if (core.version !== VERSION || core.index_key !== key || integrity_hmac !== await store.mutationReceiptLedger.sign(core)) fail('Parameter source index integrity mismatch.');
@@ -100,4 +105,47 @@ export async function discoverParameterSources({ gateway, runtime, query } = {})
   return { kind: 'parameter_source_discovery', current_model: 'fresh_identity_checked', sources, saved_source_continuations: reopen,
     evidence_level: 'trusted_creation_source_index', geometry_rechecked: false,
     note: sources.length || reopen.length ? 'Only this active document or its verified saved delivery is listed; no filesystem paths are exposed.' : 'No trusted creation-time baseline was indexed for this active document. Current geometry cannot create one retroactively.' };
+}
+
+
+// Only inspect the active document's signed indexes. Older managed deliveries
+// can also be addressed directly by their exact task-owned file path.
+export async function parameterSourcesForSelectedRoots(taskStore, adoption, rootPaths) {
+  const key = modelKeyForIdentity(modelIdentityForAdoption(adoption));
+  const document = parameterSourceDocumentBinding(adoption);
+  const result = new Map(rootPaths.map(root => [root, []]));
+  const seen = new Set();
+  async function include(id, receipt = null) {
+    if (seen.has(id)) return;
+    const task = await taskStore.getTask(id, { includePrivate: true });
+    const creation = task.private?.creation, record = creation?.parameter_source;
+    if (task.intent !== 'create_model' || creation?.parameter_edit_support?.baseline_captured !== true ||
+        record?.creation_task_id !== id || record.runtime !== 'queue') return;
+    const {source_record_hash, ...body} = record;
+    if (source_record_hash !== sha256Canonical(body)) fail('Indexed parameter source record integrity mismatch.');
+    if (receipt) {
+      if (savedParameterBindingForSource(receipt, id)?.source_record_hash !== source_record_hash) return;
+    } else if (creation.parameter_source_document_binding !== document || record.model_key !== key) return;
+    seen.add(id);
+    for (const entry of record.entries) {
+      result.get(entry.target.entity_path)?.push({ record, entry, receipt });
+    }
+  }
+  for (const item of await readEntries(taskStore, key, 128)) {
+    if (item.document_binding === document) await include(item.creation_task_id);
+  }
+  const source = adoption.model_identity?.source_path || adoption.model_info?.source_path;
+  if (!source) return result;
+  const file = path.resolve(source);
+  const saved = await readEntries(taskStore, `file_${sha256Canonical(file).slice(7)}`, 16);
+  const deliveries = new Set(saved.map(row => row.saved_delivery_task_id));
+  const owned = path.relative(path.join(await fs.realpath(taskStore.rootDir), 'model-deliveries-v1'), file).split(path.sep);
+  if (owned.length === 2 && /^task_[a-f0-9-]+$/.test(owned[0]) && owned[1] === 'model.skp') deliveries.add(owned[0]);
+  for (const deliveryTaskId of deliveries) {
+    const receipt = await readVerifiedModelAccessibilitySavedReceipt({taskStore, deliveryTaskId});
+    if (receipt.file_path !== file) continue;
+    const bindings = receipt.parameter_binding ? [receipt.parameter_binding] : receipt.scene_parameter_bindings || [];
+    for (const binding of bindings) await include(binding.creation_task_id, receipt);
+  }
+  return result;
 }

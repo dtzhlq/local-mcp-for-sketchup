@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   planServiceBundle,
   serviceBundleRuntimeDirectories,
+  serviceBundleQaFiles,
   serviceBundleTargets
 } from '../scripts/package-service-bundle.mjs';
 
@@ -10,6 +11,15 @@ assert.deepEqual(Object.keys(serviceBundleTargets).sort(), ['darwin-arm64', 'win
 assert.equal(serviceBundleTargets['darwin-arm64'].nodeExecutable, 'node/bin/node');
 assert.equal(serviceBundleTargets['win32-x64'].nodeExecutable, 'node/node.exe');
 assert.ok(serviceBundleRuntimeDirectories.includes('sketchup_plugin'), 'runtime attestation source must ship with the service');
+assert.deepEqual(serviceBundleQaFiles, [
+  'scripts/qa-native-procedure-creation.mjs',
+  'scripts/qa-host/desktop-observers.rb',
+  'scripts/traditional-timber/native-yf-dian-fixture.mjs',
+  'scripts/traditional-timber/qa-native-yf.mjs',
+  'scripts/traditional-timber/qa-yf-receipt.mjs',
+  'scripts/traditional-timber/qa-native-families.mjs',
+  'scripts/traditional-timber/qa-yf-measure.rb'
+]);
 assert.equal(Object.values(serviceBundleTargets).some((item) => item.arch === 'x64' && item.os === 'darwin'), false);
 
 const planned = planServiceBundle({

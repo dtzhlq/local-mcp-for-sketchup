@@ -10,6 +10,7 @@ assert.equal(registry.length, 48);
 assert.deepEqual(validator.validate('get_docs', { topic: 'overview', detail: 'summary', max_chars: 512 }), {
   topic: 'overview', detail: 'summary', max_chars: 512
 });
+assert.deepEqual(validator.validate('get_docs', { topic: 'native_procedures' }), { topic: 'native_procedures' });
 assert.equal(validator.schemaFor('get_capabilities').additionalProperties, false, 'schemas omitted by the registry must fail closed at the cloned top level');
 assert.doesNotThrow(() => validator.validate('start_agent_task', {
   intent: 'understand_model',

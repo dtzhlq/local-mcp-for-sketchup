@@ -106,6 +106,7 @@ export function lowerAngOutline(seats,{length=120,slope=3/8,jump=30}={}){
 // Local +Y faces outwards. Main outside uses one hua and one descending ang;
 // inside uses two hua. Subsidiary FIG13 has one hua and a single linggong.
 export function bracket(b,key,fen,{subsidiary=false,intercolumn=false,corner=false,innerOnly=false,beamBearing=false}={}) {
+  fen=b.memberDimensions(key,{cai_fen_mm:fen}).cai_fen_mm;
   if(corner)return cornerBracket(b,key,fen,{subsidiary});
   const seats=bracketSeats({subsidiary,intercolumn}), s=v=>v*fen;
   return b.group(key,()=>{

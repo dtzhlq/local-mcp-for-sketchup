@@ -4,6 +4,7 @@ node_modules/
 projects/image-structured-modeler/.venv/
 
 # Generated outputs
+__pycache__/
 output/
 external-datasets/
 out/

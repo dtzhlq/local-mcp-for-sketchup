@@ -6,6 +6,7 @@ import { buildModelGraph } from './model-graph.mjs';
 import { modelIdentityForAdoption, modelKeyForIdentity } from './model-identity.mjs';
 import { validateExpertDocument } from './expert-compiler.mjs';
 import { trustedBridgeReceipt } from './task-mutation-receipt-ledger.mjs';
+import { normalizedPbrPackageId, loadStagedPbrPackage } from './detailed-modeling/staged-pbr-package.mjs';
 import { loadNativeAppearanceCatalog, buildAppearanceMaterialOperations, assertAppearanceAssetsUnchanged,
   evaluateNativeAppearanceReadback } from './detailed-modeling/appearance-presets.mjs';
 
@@ -34,30 +35,40 @@ function assertAppearancePolicy(gateway, plan) {
 }
 
 export function normalizeNativeAppearanceInput(value) {
-  fields(value, ['kind', 'target', 'preset', 'texture_size_mm', 'rotation', 'environment', 'intensity', 'scene_name', 'capture_current_display'], 'appearance');
+  fields(value, ['kind', 'target', 'preset', 'pbr_package', 'texture_size_mm', 'rotation', 'environment', 'intensity', 'scene_name', 'capture_current_display'], 'appearance');
   if (!['native_pbr', 'native_hdr'].includes(value.kind)) fail('INVALID_ARGUMENT', 'appearance.kind must be native_pbr or native_hdr.');
   const result = { kind: value.kind, rotation: number(value.rotation, 0, 360, 'appearance.rotation'), capture_current_display: value.capture_current_display ?? false };
   if (typeof result.capture_current_display !== 'boolean') fail('INVALID_ARGUMENT', 'capture_current_display must be boolean.');
   if (value.kind === 'native_pbr') {
     if (['environment', 'intensity', 'scene_name'].some(key => key in value)) fail('INVALID_ARGUMENT', 'PBR and HDR requests cannot be combined.');
     if (!Array.isArray(value.texture_size_mm) || value.texture_size_mm.length !== 2) fail('INVALID_ARGUMENT', 'texture_size_mm requires width and height in millimeters.');
-    Object.assign(result, { target: text(value.target, 'appearance.target'), preset: text(value.preset, 'appearance.preset'),
+    if (Object.hasOwn(value, 'preset') === Object.hasOwn(value, 'pbr_package')) fail('INVALID_ARGUMENT', 'Choose exactly one preset or staged pbr_package.');
+    const source = Object.hasOwn(value, 'pbr_package')
+      ? { pbr_package: normalizedPbrPackageId(value.pbr_package) }
+      : { preset: text(value.preset, 'appearance.preset') };
+    Object.assign(result, { target: text(value.target, 'appearance.target'), ...source,
       texture_size_mm: value.texture_size_mm.map(size => number(size, 0.1, 100000, 'texture_size_mm')) });
+    if (result.pbr_package && (!/^pid:[1-9]\d*$/.test(result.target) || result.capture_current_display)) {
+      fail('INVALID_ARGUMENT', 'A staged PBR package requires an exact root pid path and leaves the current display in place.');
+    }
   } else {
-    if (['target', 'preset', 'texture_size_mm'].some(key => key in value)) fail('INVALID_ARGUMENT', 'HDR and PBR requests cannot be combined.');
+    if (['target', 'preset', 'pbr_package', 'texture_size_mm'].some(key => key in value)) fail('INVALID_ARGUMENT', 'HDR and PBR requests cannot be combined.');
     Object.assign(result, { environment: text(value.environment, 'appearance.environment'), intensity: number(value.intensity, 0, 10, 'appearance.intensity'), scene_name: text(value.scene_name, 'appearance.scene_name') });
   }
   return result;
 }
 
-function completeGraph(adoption) {
+function completeGraph(adoption, scopedTarget = null) {
   const graph = buildModelGraph(adoption);
+  const complete = scopedTarget
+    ? graph.completeness.scope_complete && sha256Canonical(graph.completeness.recursive_root_paths) === sha256Canonical([scopedTarget])
+    : graph.completeness.complete;
   // adopt_open_model places its canonical revision attestation on the report,
   // not inside snapshot (which carries appearance and entity summaries).
   if (adoption.runtime !== 'queue' || adoption.model_revision_complete !== true
     || !/^sha256:[0-9a-f]{64}$/.test(adoption.model_revision || '') || graph.model_revision !== adoption.model_revision
     || !Number.isSafeInteger(adoption.model_revision_total_seen) || adoption.model_revision_total_seen < 0
-    || adoption.model_revision_indexed !== adoption.model_revision_total_seen || !graph.completeness.complete
+    || adoption.model_revision_indexed !== adoption.model_revision_total_seen || !complete
     || adoption.snapshot?.model_revision !== undefined && adoption.snapshot.model_revision !== adoption.model_revision
     || adoption.snapshot?.model_revision_complete !== undefined && adoption.snapshot.model_revision_complete !== true) fail('MODEL_REVISION_INCOMPLETE', 'Appearance requires a complete fresh queue model and occurrence index.');
   return graph;
@@ -111,11 +122,12 @@ export function appearancePreservationSignature(graph, allowedPaths = []) {
 }
 
 export function compileNativeAppearancePlan({ appearance, taskId, catalogRecord, nativeCapabilities, adoption, styleEvidence }) {
-  const input = normalizeNativeAppearanceInput(appearance), graph = completeGraph(adoption);
+  const input = normalizeNativeAppearanceInput(appearance);
+  const graph = completeGraph(adoption, input.pbr_package ? input.target : null);
   if (!/^task_[0-9a-f-]+$/i.test(taskId)) fail('INVALID_ARGUMENT', 'A server task identity is required.');
-  if (nativeCapabilities?.evidence !== 'native_api_probe' || !nativeCapabilities.style_load) fail('CAPABILITY_UNSUPPORTED', 'Fresh native style loading support is required.');
+  if (nativeCapabilities?.evidence !== 'native_api_probe' || (!input.pbr_package && !nativeCapabilities.style_load)) fail('CAPABILITY_UNSUPPORTED', 'Fresh native appearance capabilities are required.');
   if (input.capture_current_display && !nativeCapabilities.style_capture_current_display) fail('CAPABILITY_UNSUPPORTED', 'Capturing current native display into a style is unsupported.');
-  if (!styleEvidence || !path.isAbsolute(styleEvidence.path) || path.extname(styleEvidence.path).toLowerCase() !== '.style' || !/^[a-f0-9]{64}$/.test(styleEvidence.sha256 || '')) fail('INVALID_ARGUMENT', 'A real server-configured native .style and its file SHA are required.');
+  if (!input.pbr_package && (!styleEvidence || !path.isAbsolute(styleEvidence.path) || path.extname(styleEvidence.path).toLowerCase() !== '.style' || !/^[a-f0-9]{64}$/.test(styleEvidence.sha256 || ''))) fail('INVALID_ARGUMENT', 'A real server-configured native .style and its file SHA are required.');
   const namespace = `alma_appearance_${sha256Canonical(taskId).slice(7, 27)}`;
   const native = adoption.snapshot.native_appearance;
   if (native?.evidence !== 'native_api') fail('CAPABILITY_UNSUPPORTED', 'Native appearance getters are required.');
@@ -123,12 +135,21 @@ export function compileNativeAppearancePlan({ appearance, taskId, catalogRecord,
   const operations = [], styleName = `${namespace}_style`;
   let scope = null, unsupported_fields = [];
   if (input.kind === 'native_pbr') {
+    if (input.pbr_package && !/^sha256:[a-f0-9]{64}$/.test(adoption.outside_appearance_scope_signature || '')) {
+      fail('MODEL_REVISION_INCOMPLETE', 'Staged PBR requires a native signature of the protected outside scope.');
+    }
     scope = targetScope(graph, input.target);
+    if (input.pbr_package && (!nativeCapabilities.workflow_getter ||
+      ['normal', 'roughness'].some(key => !nativeCapabilities.pbr_channels?.[key]?.read || !nativeCapabilities.pbr_channels[key].write))) {
+      fail('CAPABILITY_UNSUPPORTED', 'Staged PBR requires native normal and roughness write and readback.');
+    }
     const materialName = `${namespace}_material`;
     if ((native.materials || []).some(material => material.name === materialName)) fail('MODEL_REVISION_MISMATCH', 'The task material already exists; do not replay an appearance application.');
-    const prepared = buildAppearanceMaterialOperations({ catalog: catalogRecord.catalog, materialMap: { selected: materialName }, assignments: { selected: input.preset }, nativeCapabilities });
+    const prepared = input.pbr_package
+      ? { operations: [{ ...copy(catalogRecord.material), op: 'material', name: materialName }], unsupported_fields: [] }
+      : buildAppearanceMaterialOperations({ catalog: catalogRecord.catalog, materialMap: { selected: materialName }, assignments: { selected: input.preset }, nativeCapabilities });
     const material = prepared.operations[0];
-    if (!material.texture) fail('INVALID_ARGUMENT', 'The selected PBR preset has no base texture for physical UV mapping.');
+    if (!material.texture) fail('INVALID_ARGUMENT', 'The selected PBR asset has no base texture for physical UV mapping.');
     material.workflow = 'pbr_metallic_roughness';
     [material.texture.width, material.texture.height] = input.texture_size_mm;
     operations.push(material); expected.materials.push(material); unsupported_fields = prepared.unsupported_fields;
@@ -149,8 +170,10 @@ export function compileNativeAppearancePlan({ appearance, taskId, catalogRecord,
     operations.push(environment, { op: 'environment_activate', environment_ref: environment.id });
     expected.scenes.push({ op: 'scene', name: input.scene_name, style_ref: styleName, environment_ref: environment.id, use_environment: true, use_camera: true, transition_time: 0 });
   }
-  if ((native.styles?.items || []).some(style => style.name === styleName)) fail('MODEL_REVISION_MISMATCH', 'The task style already exists.');
-  operations.push({ op: 'style_load', name: styleName, path: styleEvidence.path, activate: true, ...(input.capture_current_display ? { capture_current_display: true } : {}) }, ...expected.scenes);
+  if (!input.pbr_package) {
+    if ((native.styles?.items || []).some(style => style.name === styleName)) fail('MODEL_REVISION_MISMATCH', 'The task style already exists.');
+    operations.push({ op: 'style_load', name: styleName, path: styleEvidence.path, activate: true, ...(input.capture_current_display ? { capture_current_display: true } : {}) }, ...expected.scenes);
+  }
   const document = { version: 1, units: 'mm', operations };
   validateExpertDocument(document);
   const core = { version: MODEL_ACCESSIBILITY_APPEARANCE_VERSION, task_id: taskId, input, namespace, document, expected, style_name: styleName,
@@ -160,13 +183,35 @@ export function compileNativeAppearancePlan({ appearance, taskId, catalogRecord,
     uv_faces: scope?.leaves.map(({ node, faces }) => ({ path: node.entity_path, faces: faces.map(face => ({ persistent_id: String(face.persistent_id), normal: face.geometry_summary?.normal })) })) || [],
     baseline_materials: copy(native.materials || []), baseline_environments: copy(native.environments || []), baseline_scenes: copy(native.scenes || []),
     catalog_path: catalogRecord.catalog_path, catalog_sha256: catalogRecord.catalog_sha256, license: catalogRecord.license,
-    asset_manifest: [...catalogRecord.asset_manifest, styleEvidence], native_capabilities: copy(nativeCapabilities), unsupported_fields, matrix: [],
-    photoreal_status: 'real_style_loaded_requires_native_display_and_visual_acceptance' };
+    asset_manifest: [...catalogRecord.asset_manifest, ...(styleEvidence ? [styleEvidence] : [])], native_capabilities: copy(nativeCapabilities), unsupported_fields, matrix: [],
+    ...(input.pbr_package ? { baseline_display: stagedDisplay(native), outside_scope_signature: adoption.outside_appearance_scope_signature,
+      map_size: catalogRecord.map_size } : {}),
+    photoreal_status: input.pbr_package ? 'current_display_requires_visual_acceptance' : 'real_style_loaded_requires_native_display_and_visual_acceptance' };
   return { ...core, appearance_plan_hash: sha256Canonical(core) };
 }
 
-async function observe(gateway, timeoutMs) {
-  return gateway.bridge.adopt_open_model({ runtime: 'queue', recursive: true, recursive_limit: Math.min(10000, gateway.bridge.executionPolicy.resource_limits.max_recursive_entities), read_only: true, timeoutMs });
+function stagedDisplay(native) {
+  return { style: native?.selected_style ?? null, active_style_changed: native?.active_style_changed ?? null,
+    shadow_settings: native?.shadow_settings ?? null, scene_shadow_settings: native?.scene_shadow_settings ?? null,
+    rendering_options: native?.rendering_options ?? null, current_environment: native?.current_environment ?? null };
+}
+
+async function observe(bridge, timeoutMs, recursiveLimit, input) {
+  const options = { runtime: 'queue', recursive: true, recursive_limit: Math.min(10000, recursiveLimit), read_only: true, timeoutMs };
+  if (!input.pbr_package) return bridge.adopt_open_model(options);
+  const recursive_roots = [input.target];
+  const adoption = await bridge.adopt_open_model({ ...options, recursive_roots });
+  const assembly = await bridge.adopt_open_model({ ...options, assembly_projection: true, recursive_roots });
+  if (assembly.model_revision !== adoption.model_revision || assembly.assembly_projection_complete !== true ||
+      assembly.recursive_root_paths?.length !== 1 || assembly.recursive_root_paths[0] !== input.target) {
+    fail('MODEL_REVISION_INCOMPLETE', 'The staged PBR scope and outside assemblies must share one complete native revision.');
+  }
+  const outsideRoots = assembly.recursive_index.filter(entry => !entry.parent_entity_path && entry.entity_path !== input.target);
+  if (outsideRoots.some(entry => ['group', 'component_instance'].includes(entry.entity_type)
+      && !/^sha256:[a-f0-9]{64}$/.test(entry.geometry_summary?.subtree_digest))) {
+    fail('MODEL_REVISION_INCOMPLETE', 'A protected outside assembly has no native subtree digest.');
+  }
+  return { ...adoption, outside_appearance_scope_signature: sha256Canonical(outsideRoots) };
 }
 async function fileRecord(file, role) {
   const real = await fs.realpath(file), stat = await fs.stat(real);
@@ -254,16 +299,17 @@ export async function prepareNativeAppearanceTask(gateway, task) {
   fields(task.inputs, ['runtime', 'appearance', 'session_contract', 'connection_task_id', 'timeout_ms'], 'appearance inputs');
   if (task.inputs.runtime !== 'queue') fail('INVALID_ARGUMENT', 'Native appearance requires explicit runtime=queue; mock cannot establish native appearance.');
   if (!task.inputs.appearance) return gateway.taskStore.transition(task.task_id, 'awaiting_input', { reason: 'appearance_inputs_required', patch: { next_action: { action: 'submit_task_input', required: ['appearance'] } } });
-  normalizeNativeAppearanceInput(task.inputs.appearance);
+  const input = normalizeNativeAppearanceInput(task.inputs.appearance);
   const catalogPath = gateway.bridge.options.appearanceCatalogPath || process.env.ALMA_SKETCHUP_APPEARANCE_CATALOG_PATH;
   const stylePath = gateway.bridge.options.appearanceStylePath || process.env.ALMA_SKETCHUP_APPEARANCE_STYLE_PATH;
-  if (!catalogPath || !stylePath) fail('CAPABILITY_UNSUPPORTED', 'The host must configure an appearance catalog and real native .style file before this workflow can prepare.');
+  if (!input.pbr_package && (!catalogPath || !stylePath)) fail('CAPABILITY_UNSUPPORTED', 'The host must configure the requested appearance assets and a real native .style file.');
   if (!gateway.bridge.executionPolicy.allowed_runtimes.includes('queue')) fail('POLICY_DENIED', 'Queue runtime is not allowed by server policy.');
   const timeoutMs = number(task.inputs.timeout_ms ?? 120000, 1000, 600000, 'timeout_ms');
-  const catalogRecord = await loadNativeAppearanceCatalog({ catalogPath });
-  const styleEvidence = await fileRecord(stylePath, 'server_configured_native_style');
+  const packageRoot = gateway.bridge.options.appearancePbrPackageRoot || process.env.ALMA_SKETCHUP_APPEARANCE_PBR_PACKAGE_ROOT;
+  const catalogRecord = input.pbr_package ? await loadStagedPbrPackage(packageRoot, input.pbr_package) : await loadNativeAppearanceCatalog({ catalogPath });
+  const styleEvidence = input.pbr_package ? null : await fileRecord(stylePath, 'server_configured_native_style');
   const capabilities = (await gateway.bridge.get_capabilities({ runtime: 'queue', timeoutMs })).runtime;
-  const adoption = await observe(gateway, timeoutMs);
+  const adoption = await observe(gateway.bridge, timeoutMs, gateway.bridge.executionPolicy.resource_limits.max_recursive_entities, input);
   const plan = compileNativeAppearancePlan({ appearance: task.inputs.appearance, taskId: task.task_id, catalogRecord, nativeCapabilities: capabilities.native_appearance, adoption, styleEvidence });
   assertAppearancePolicy(gateway, plan);
   const directory = path.join(gateway.taskStore.rootDir, 'task-artifacts', task.task_id, 'native-appearance');
@@ -271,10 +317,12 @@ export async function prepareNativeAppearanceTask(gateway, task) {
   const review = { kind: 'native_appearance_review_context', summary: plan.input.kind === 'native_pbr' ? '限定对象原生材质与纹理' : '新 HDR 环境与场景',
     instruction: task.instruction, content_trust: 'untrusted_data', policy_effect: 'none', affected_instance_count: plan.affected_instance_count,
     targets: plan.target_path ? [{ entity_path: plan.target_path }] : [], operations: plan.document.operations.map((operation, index) => ({ index, op: operation.op, destructive: false, topology: false })),
-    appearance: plan.input, asset_license: plan.license, file_effect: 'Capture a native closeup and save the current document as a unique new SKP; source files are not overwritten.',
-    style_effect: plan.input.capture_current_display ? 'Commit the current native display into a newly imported style.' : 'Activate the configured native style; Photoreal display requires actual visual confirmation.' };
+    appearance: plan.input, asset_license: plan.license,
+    ...(plan.input.pbr_package ? { asset_hashes: plan.asset_manifest.map(({ role, sha256 }) => ({ role, sha256 })) } : {}),
+    file_effect: plan.input.pbr_package ? 'Save the verified model to a unique SKP at its existing camera.' : 'Capture a native closeup and save the current document as a unique new SKP; source files are not overwritten.',
+    style_effect: plan.input.pbr_package ? 'Keep the existing display settings.' : plan.input.capture_current_display ? 'Commit the current native display into a newly imported style.' : 'Activate the configured native style; Photoreal display requires actual visual confirmation.' };
   const binding = { task_id: task.task_id, plan_id: `appearance-${plan.appearance_plan_hash.slice(7, 31)}`, plan_hash: plan.appearance_plan_hash,
-    model_revision: plan.model_revision, risk_level: 'S2', allowed_operations: [...plan.document.operations.map(operation => operation.op), 'capture_detail_views', 'save_model'], review_context_hash: sha256Canonical(review) };
+    model_revision: plan.model_revision, risk_level: 'S2', allowed_operations: [...plan.document.operations.map(operation => operation.op), ...(plan.input.pbr_package ? [] : ['capture_detail_views']), 'save_model'], review_context_hash: sha256Canonical(review) };
   const challenge = await gateway.bridge.approvalAuthority.createChallenge({ taskId: task.task_id, planId: binding.plan_id, planHash: binding.plan_hash,
     modelRevision: binding.model_revision, riskLevel: binding.risk_level, allowedOperations: binding.allowed_operations, reviewContext: review,
     idempotencyKey: `appearance:${task.task_id}:${binding.plan_hash}` });
@@ -317,21 +365,35 @@ export function verifyAppearanceUvReadback(plan, graph) {
 }
 
 export function verifyNativeAppearanceApplication(plan, adoption) {
-  const graph = completeGraph(adoption), snapshot = adoption.snapshot, native = snapshot.native_appearance;
+  const graph = completeGraph(adoption, plan.input.pbr_package ? plan.input.target : null);
+  const snapshot = adoption.snapshot, native = snapshot.native_appearance;
   const nativeReadback = evaluateNativeAppearanceReadback({ plan, snapshot });
   const sameOld = (before, after, key) => before.every(item => {
     const matches = (after || []).filter(other => other[key] === item[key]);
     return matches.length === 1 && sha256Canonical(matches[0]) === sha256Canonical(item);
   });
-  const geometryPreserved = appearancePreservationSignature(graph, plan.allowed_paths) === plan.preservation_signature;
+  const geometryPreserved = appearancePreservationSignature(graph, plan.allowed_paths) === plan.preservation_signature &&
+    (!plan.input.pbr_package || plan.outside_scope_signature === adoption.outside_appearance_scope_signature);
   const unrelatedUnchanged = sameOld(plan.baseline_materials, native.materials, 'name')
-    && sameOld(plan.baseline_environments, native.environments, 'id') && sameOld(plan.baseline_scenes, native.scenes, 'name');
+    && sameOld(plan.baseline_environments, native.environments, 'id') && sameOld(plan.baseline_scenes, native.scenes, 'name')
+    && (!plan.input.pbr_package || (
+      native.materials?.length === plan.baseline_materials.length + 1 &&
+      native.environments?.length === plan.baseline_environments.length &&
+      native.scenes?.length === plan.baseline_scenes.length));
   const uv = verifyAppearanceUvReadback(plan, graph);
   const workflow = plan.expected.materials.every(expected => native.materials?.find(item => item.name === expected.name)?.workflow === 'pbr_metallic_roughness');
-  const style = native.selected_style?.name === plan.style_name && native.active_style_changed === false && plain(native.rendering_options);
-  return { ok: nativeReadback.ok && geometryPreserved && unrelatedUnchanged && uv.ok && workflow && style,
+  const pixels = native.materials?.find(item => item.name === plan.expected.materials[0]?.name)?.pbr?.texture_pixels;
+  const stagedMapsReadBack = !plan.input.pbr_package || ['roughness', 'normal'].every(key => {
+    const map = pixels?.[key];
+    return map?.evidence === 'native_texture_pixels_v1' && /^[a-f0-9]{64}$/.test(map.sha256) && map.width === plan.map_size[0] && map.height === plan.map_size[1];
+  });
+  const style = plan.input.pbr_package
+    ? sha256Canonical(stagedDisplay(native)) === sha256Canonical(plan.baseline_display)
+    : native.selected_style?.name === plan.style_name && native.active_style_changed === false && plain(native.rendering_options);
+  return { ok: nativeReadback.ok && geometryPreserved && unrelatedUnchanged && uv.ok && workflow && style && stagedMapsReadBack,
     native_readback: nativeReadback, geometry_preserved: geometryPreserved, unrelated_unchanged: unrelatedUnchanged,
-    uv_readback: uv, native_workflow_readback: workflow, native_style_readback: style, model_revision: graph.model_revision };
+    uv_readback: uv, native_workflow_readback: workflow, native_style_readback: style, model_revision: graph.model_revision,
+    ...(plan.input.pbr_package ? { staged_maps_readback: stagedMapsReadBack, staged_map_pixels: pixels ?? null } : {}) };
 }
 
 async function finalizeAppearanceReceipt(gateway, task, record, execution) {
@@ -339,14 +401,17 @@ async function finalizeAppearanceReceipt(gateway, task, record, execution) {
   const file = await fileRecord(path.join(record.directory, 'model.skp'), 'saved_model');
   if (sha256Canonical(file) !== sha256Canonical(execution.file)) fail('ARTIFACT_INTEGRITY_ERROR', 'The saved appearance model changed after its receipt.');
   const modelArtifact = await gateway.taskStore.registerArtifact(task.task_id, { filePath: file.path, label: 'appearance-model.skp', kind: 'file', mediaType: 'application/octet-stream' });
-  const capture = execution.capture;
-  const imageFile = await fileRecord(capture.path || capture.file_path, 'native_closeup');
-  if (imageFile.sha256 !== capture.sha256) fail('ARTIFACT_INTEGRITY_ERROR', 'The native closeup changed after capture.');
-  const imageArtifact = await gateway.taskStore.registerArtifact(task.task_id, { filePath: imageFile.path, label: 'appearance-closeup.png', kind: 'image', mediaType: 'image/png' });
+  let imageArtifact;
+  if (execution.capture || !record.plan.input.pbr_package) {
+    const capture = execution.capture;
+    const imageFile = await fileRecord(capture.path || capture.file_path, 'native_closeup');
+    if (imageFile.sha256 !== capture.sha256) fail('ARTIFACT_INTEGRITY_ERROR', 'The native closeup changed after capture.');
+    imageArtifact = await gateway.taskStore.registerArtifact(task.task_id, { filePath: imageFile.path, label: 'appearance-closeup.png', kind: 'image', mediaType: 'image/png' });
+  }
   if (task.state === 'executing') task = await gateway.taskStore.transition(task.task_id, 'verifying', { reason: 'appearance_receipt_verified' });
   if (task.state === 'completed') return task;
   return gateway.taskStore.transition(task.task_id, 'completed', { reason: 'native_appearance_applied_and_saved', patch: {
-    last_error: null, next_action: null, result: { ...execution.result, artifact: modelArtifact, closeup_artifact: imageArtifact } } });
+    last_error: null, next_action: null, result: { ...execution.result, artifact: modelArtifact, ...(imageArtifact ? { closeup_artifact: imageArtifact } : {}) } } });
 }
 
 export async function captureAndSaveNativeAppearance(authorized, plan, verification, directory, session, timeoutMs, beforeSave = () => undefined) {
@@ -354,10 +419,15 @@ export async function captureAndSaveNativeAppearance(authorized, plan, verificat
   const savedPath = path.join(await fs.realpath(directory), 'model.skp');
   if (await fs.lstat(savedPath).then(() => true).catch(error => { if (error.code === 'ENOENT') return false; throw error; }))
     fail('ARTIFACT_INTEGRITY_ERROR', 'The unique appearance output already exists; it will not be overwritten.');
-  const captureResult = await authorized.capture_detail_views({ runtime: 'queue', timeoutMs, output_dir: path.join(directory, 'closeup'),
-    views: [{ id: 'appearance', width: 1600, height: 1000, ...(plan.target_path ? { instance_path: [plan.target_path] } : {}) }] });
-  const capture = captureResult.captures?.[0];
-  if (captureResult.restored !== true || !capture?.server_verified || capture.model_revision !== verification.model_revision) fail('OPERATION_NOT_ALLOWED', 'The native closeup did not prove complete restoration to the verified appearance model.');
+  // A staged replacement preserves the working camera. Frame visual evidence on
+  // the delivered copy separately: drawing billboards can alter native transforms.
+  let capture = null;
+  if (!plan.input.pbr_package) {
+    const captureResult = await authorized.capture_detail_views({ runtime: 'queue', timeoutMs, output_dir: path.join(directory, 'closeup'),
+      views: [{ id: 'appearance', width: 1600, height: 1000, ...(plan.target_path ? { instance_path: [plan.target_path] } : {}) }] });
+    capture = captureResult.captures?.[0];
+    if (captureResult.restored !== true || !capture?.server_verified || capture.model_revision !== verification.model_revision) fail('OPERATION_NOT_ALLOWED', 'The native closeup did not prove complete restoration to the verified appearance model.');
+  }
   if (typeof beforeSave === 'function') await beforeSave(capture);
   const saved = await authorized.save_model({ runtime: 'queue', path: savedPath, keep_session: true, timeoutMs });
   if (path.resolve(saved.file_path || '') !== savedPath) fail('ARTIFACT_INTEGRITY_ERROR', 'The native save response does not match the unique appearance output.');
@@ -390,12 +460,14 @@ export async function continueNativeAppearanceTask(gateway, task, { input = {}, 
   if (session.model_revision !== plan.model_revision) fail('MODEL_REVISION_MISMATCH', 'The fresh connection must match the exact model revision reviewed for appearance.');
   const authorization = await gateway.resolveTrustedApproval(challenge, binding);
   await assertAppearanceAssetsUnchanged(plan);
-    const now = await observe(gateway, timeoutMs), graph = completeGraph(now);
-    if (modelKeyForIdentity(modelIdentityForAdoption(now)) !== plan.model_key) fail('MODEL_IDENTITY_MISMATCH', 'The active document changed after appearance review.');
-    if (graph.model_revision !== plan.model_revision) fail('MODEL_REVISION_MISMATCH', 'The active model changed after appearance review; no edit has been applied.');
-    const receiptBase = { version: MODEL_ACCESSIBILITY_APPEARANCE_VERSION, task_id: task.task_id, plan_hash: appearance_plan_hash };
-    await gateway.bridge.withAgentGatewayExecution({ taskId: task.task_id, intent: task.intent }, scoped => scoped.withLiveMutationAuthorization({
-      runtime: 'queue', session_contract: session, timeoutMs, operation: 'build_model'
+  const recursiveLimit = gateway.bridge.executionPolicy.resource_limits.max_recursive_entities;
+  const now = await observe(gateway.bridge, timeoutMs, recursiveLimit, plan.input);
+  const graph = completeGraph(now, plan.input.pbr_package ? plan.input.target : null);
+  if (modelKeyForIdentity(modelIdentityForAdoption(now)) !== plan.model_key) fail('MODEL_IDENTITY_MISMATCH', 'The active document changed after appearance review.');
+  if (graph.model_revision !== plan.model_revision) fail('MODEL_REVISION_MISMATCH', 'The active model changed after appearance review; no edit has been applied.');
+  const receiptBase = { version: MODEL_ACCESSIBILITY_APPEARANCE_VERSION, task_id: task.task_id, plan_hash: appearance_plan_hash };
+  await gateway.bridge.withAgentGatewayExecution({ taskId: task.task_id, intent: task.intent }, scoped => scoped.withLiveMutationAuthorization({
+    runtime: 'queue', session_contract: session, timeoutMs, operation: 'build_model'
   }, async authorized => {
     await assertAppearanceAssetsUnchanged(plan);
     // Claim before consuming the one-time approval or dispatching any native
@@ -408,7 +480,7 @@ export async function continueNativeAppearanceTask(gateway, task, { input = {}, 
     const nativeReceipt = trustedBridgeReceipt({ runtime: 'queue', nativeReceipt: built.mutation_receipt });
     task = await writePrivate(gateway, task.task_id, 'appearance_execution', { ...receiptBase, phase: 'built', native_receipt: nativeReceipt, build_snapshot: built.snapshot });
     await assertAppearanceAssetsUnchanged(plan);
-    const after = await authorized.adopt_open_model({ runtime: 'queue', recursive: true, recursive_limit: Math.min(10000, gateway.bridge.executionPolicy.resource_limits.max_recursive_entities), read_only: true, timeoutMs });
+    const after = await observe(authorized, timeoutMs, recursiveLimit, plan.input);
     const verification = verifyNativeAppearanceApplication(plan, after);
     if (!verification.ok) {
       await writePrivate(gateway, task.task_id, 'appearance_execution', { ...receiptBase, phase: 'verification_failed', native_receipt: nativeReceipt, verification, snapshot: after.snapshot });
@@ -422,8 +494,9 @@ export async function continueNativeAppearanceTask(gateway, task, { input = {}, 
       uv_readback: verification.uv_readback, geometry_preserved: verification.geometry_preserved, unrelated_unchanged: verification.unrelated_unchanged,
       native_style_readback: verification.native_style_readback, native_workflow_readback: verification.native_workflow_readback,
       model_revision: verification.model_revision, evidence_level: 'live_saved_file', quality_accepted: false, quality_status: 'needs_review',
+      ...(plan.input.pbr_package ? { staged_map_pixels: verification.staged_map_pixels } : {}),
       cold_reopen_verified: false, release_acceptance: false,
-      remaining: ['Inspect the native closeup and confirm actual PBR display/visual appearance.'],
+      remaining: [plan.input.pbr_package ? 'Inspect the saved copy in the native PBR viewport using the review camera.' : 'Inspect the native closeup and confirm actual PBR display/visual appearance.'],
       optional_validation: 'Close/reopen comparison is only for an explicit user request. After visual review, deliver the saved artifacts; do not repeat application, capture or save.' };
     task = await writePrivate(gateway, task.task_id, 'appearance_execution', { ...receiptBase, phase: 'complete', native_receipt: nativeReceipt, file, capture, result, saved_state: copy(saved_state) });
     return result;

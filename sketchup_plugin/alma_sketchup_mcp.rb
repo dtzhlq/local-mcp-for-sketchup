@@ -26,6 +26,8 @@ require_relative 'alma_sketchup_mcp/creation_scope'
 require_relative 'alma_sketchup_mcp/geometry_evidence'
 require_relative 'alma_sketchup_mcp/capture_detail_views'
 require_relative 'alma_sketchup_mcp/section_operations'
+require_relative 'alma_sketchup_mcp/desktop_2027'
+require_relative 'alma_sketchup_mcp/exchange_options'
 require_relative 'alma_sketchup_mcp/appearance_operations'
 require_relative 'alma_sketchup_mcp/texture_mapping'
 require_relative 'alma_sketchup_mcp/object_operations'
@@ -48,6 +50,10 @@ require_relative 'alma_sketchup_mcp/demo_operations'
 require_relative 'alma_sketchup_mcp/architecture_operations'
 require_relative 'alma_sketchup_mcp/component_operations'
 require_relative 'alma_sketchup_mcp/native_asset_operations'
+require_relative 'alma_sketchup_mcp/native_procedure_operations'
+require_relative 'alma_sketchup_mcp/yf_dian_procedures' if defined?(Sketchup::Procedure) && Sketchup.respond_to?(:register_procedure)
+require_relative 'alma_sketchup_mcp/timber_procedures' if defined?(Sketchup::Procedure) && Sketchup.respond_to?(:register_procedure)
+require_relative 'alma_sketchup_mcp/timber_generic_procedures' if defined?(Sketchup::Procedure) && Sketchup.respond_to?(:register_procedure)
 require_relative 'alma_sketchup_mcp/saved_model_lifecycle'
 require_relative 'alma_sketchup_mcp/view_operations'
 require_relative 'alma_sketchup_mcp/snapshot'
@@ -55,15 +61,18 @@ require_relative 'alma_sketchup_mcp/snapshot'
 module AlmaSketchupMCP
   extend self
 
-  STATE_DIR = File.expand_path('~/.sketchup-mcp-replica')
+  host_major = Sketchup.respond_to?(:version) ? Sketchup.version.to_i : 0
+  default_dir = File.expand_path('~/.sketchup-mcp-replica')
+  default_dir = File.join(default_dir, 'hosts', (2000 + host_major).to_s) if host_major >= 27
+  STATE_DIR = File.expand_path(ENV.fetch('ALMA_SKETCHUP_STATE_DIR', default_dir))
   QUEUE_DIR = File.join(STATE_DIR, 'queue')
   PROCESSING_DIR = File.join(STATE_DIR, 'processing')
   RESPONSE_DIR = File.join(STATE_DIR, 'responses')
   MM_PER_INCH = 25.4
   DEFAULT_OPERATION_LIMIT = 2000
-  PLUGIN_VERSION = '0.4.2'
+  PLUGIN_VERSION = '0.5.0'
   CAPABILITY_MANIFEST_VERSION = '2026-09-modeling-uplift-alpha.1'
-  RUNTIME_CAPABILITY_VERSION = '0.4.2-workflows.1'
+  RUNTIME_CAPABILITY_VERSION = '0.5.0-desktop.1'
   OCCURRENCE_CONTRACT_VERSION = 'canonical-occurrence-path.v1'
   BOOLEAN_OPERATIONS_SHA256 = RuntimeSourceAttestation.loaded_boolean_operations_sha256
   MODEL_REVISION_SOURCE_SHA256 = RuntimeSourceAttestation.loaded_model_revision_sha256
@@ -282,9 +291,18 @@ module AlmaSketchupMCP
     # Reconcile the focused MDI document once, then pin it for the complete
     # request so the Session Contract guard and the operation cannot observe
     # different models if focus changes during the callback.
+    @queue_request_model_closed = false
     @queue_request_model = reconcile_queue_active_model
+    @queue_request_no_document = @queue_request_model.nil? && Sketchup.respond_to?(:version) && Sketchup.version.to_i >= 27
     transport_guard = params.delete('_session_guard')
-    assert_transport_guard!(method, params, transport_guard)
+    # An assembly-only read already calculates the complete revision of the
+    # pinned document. Compare that same revision before releasing its report.
+    # Every mutation still checks the revision before touching the model.
+    guarded_summary = method == 'adopt_open_model' && params['assembly_projection'] == true &&
+      (params['read_only'] == true || params['readOnly'] == true) &&
+      transport_guard.is_a?(Hash) && transport_guard.key?('model_revision')
+    header_guard = guarded_summary ? transport_guard.reject { |field, _| field == 'model_revision' } : transport_guard
+    assert_transport_guard!(method, params, header_guard)
     case method
     when 'get_capabilities'
       get_capabilities
@@ -295,7 +313,12 @@ module AlmaSketchupMCP
     when 'reset_model'
       reset_model
     when 'build_model'
-      build_model(params.fetch('code'), snapshot_detail: params.fetch('snapshot_detail', true))
+      if params['_response_projection'] == 'reviewed-timber-commit.v1' && params['snapshot_detail'] == false &&
+          transport_guard.is_a?(Hash) && transport_guard['document_id'] && transport_guard['model_revision']
+        build_model(params.fetch('code'), snapshot_detail:false, reviewed_timber_commit:true)
+      else
+        build_model(params.fetch('code'), snapshot_detail: params.fetch('snapshot_detail', true))
+      end
     when 'save_model'
       save_model(params['path'], params.fetch('keep_session', true), snapshot_detail: params.fetch('snapshot_detail', true))
     when 'save_model_version'
@@ -309,7 +332,7 @@ module AlmaSketchupMCP
     when 'export_model'
       export_model(params)
     when 'get_model_info'
-      get_model_info
+      get_model_info(params)
     when 'list_entities'
       list_entities(params)
     when 'inspect_model'
@@ -319,7 +342,12 @@ module AlmaSketchupMCP
     when 'inspect_detail_regions'
       inspect_detail_regions(params)
     when 'adopt_open_model'
-      adopt_open_model(params)
+      report = adopt_open_model(params)
+      if guarded_summary
+        observed = report['model_revision_complete'] == true ? report['model_revision'] : nil
+        assert_transport_binding!(transport_guard, 'model_revision', observed, 'HANDSHAKE_MODEL_REVISION_MISMATCH')
+      end
+      report
     when 'get_selection'
       get_selection
     when 'set_selection'
@@ -335,6 +363,8 @@ module AlmaSketchupMCP
     end
   ensure
     @queue_request_model = nil
+    @queue_request_model_closed = false
+    @queue_request_no_document = false
   end
 
   def assert_transport_guard!(method, params, guard)
@@ -488,6 +518,21 @@ module AlmaSketchupMCP
     end
     result
   rescue StandardError => error
+    # Persist the triggering Ruby error before entering SketchUp's native abort.
+    # A fatal host error in its undo notification path cannot be rescued in Ruby.
+    diagnostic_path = nil
+    begin
+      directory = File.join(STATE_DIR, 'audit', 'transaction-failures')
+      FileUtils.mkdir_p(directory)
+      diagnostic = { 'operation' => operation_name.to_s, 'error_class' => error.class.name,
+        'message' => error.message.to_s, 'backtrace' => Array(error.backtrace).first(24),
+        'committed' => committed, 'commit_attempted' => commit_attempted,
+        'abort_succeeded' => nil, 'recorded_at' => Time.now.utc.iso8601 }
+      diagnostic_path = File.join(directory, "#{SecureRandom.uuid}.json")
+      File.open(diagnostic_path, 'wx', 0o600) { |file| file.write(JSON.pretty_generate(diagnostic)) }
+    rescue StandardError
+      diagnostic_path = nil
+    end
     abort_succeeded = nil
     if model && operation_started && !commit_attempted
       abort_succeeded = begin
@@ -497,19 +542,15 @@ module AlmaSketchupMCP
       end
     end
     discard_document_state_cache(model) if model
-    # Keep the original exception locally; public mutation errors deliberately
-    # expose only commit state, but debugging must not require replaying a model.
-    begin
-      directory = File.join(STATE_DIR, 'audit', 'transaction-failures')
-      FileUtils.mkdir_p(directory)
-      diagnostic = { 'operation' => operation_name.to_s, 'error_class' => error.class.name,
-        'message' => error.message.to_s, 'backtrace' => Array(error.backtrace).first(24),
-        'committed' => committed, 'commit_attempted' => commit_attempted,
-        'abort_succeeded' => abort_succeeded, 'recorded_at' => Time.now.utc.iso8601 }
-      File.open(File.join(directory, "#{SecureRandom.uuid}.json"), 'wx', 0o600) { |file| file.write(JSON.pretty_generate(diagnostic)) }
-    rescue StandardError
-      # Diagnostic persistence must never change the original failure outcome.
-      nil
+    if diagnostic_path && !abort_succeeded.nil?
+      begin
+        File.open(diagnostic_path + '.tmp', 'wx', 0o600) do |file|
+          file.write(JSON.pretty_generate(diagnostic.merge('abort_succeeded' => abort_succeeded)))
+        end
+        File.rename(diagnostic_path + '.tmp', diagnostic_path)
+      rescue StandardError
+        # The original event is already on disk.
+      end
     end
 
     if error.is_a?(QueueOperationError)
@@ -536,6 +577,11 @@ module AlmaSketchupMCP
       'commit_state' => 'not_committed',
       'abort_succeeded' => abort_succeeded
     }
+    if defined?(NativeProcedureGenerationError) && error.is_a?(NativeProcedureGenerationError)
+      details['operation_failure_code'] = 'NATIVE_PROCEDURE_GENERATION_FAILED'
+      details['native_procedure_error'] = error.diagnostic
+      raise QueueOperationError.new(error.message, details)
+    end
     if error.is_a?(BooleanOperationFailure) && BOOLEAN_OPERATION_FAILURE_CODES.include?(error.operation_failure_code)
       details['operation_failure_code'] = error.operation_failure_code
     end
@@ -573,6 +619,8 @@ module AlmaSketchupMCP
       'creation_scope' => { 'version' => 'creation-scope.v1', 'atomic_absence_validation' => true, 'host_new_root_metadata' => 'new-root-metadata.v1', 'immutable_definition_references' => 'immutable-definition-references.v1', 'assembly_projection' => 'assembly-merkle.v2', 'max_scoped_top_level_operations' => (ENV['ALMA_SKETCHUP_MAX_OPERATIONS'].to_s.strip.empty? ? 10_000 : operation_limit) },
       'detail_geometry' => { 'version' => 'native-geometry-evidence.v2', 'nested_occurrences' => true, 'measured' => true, 'context_void_queries' => true, 'resource_totals' => true, 'resource_scope' => 'all_native_stored_geometry' },
       'native_appearance' => native_appearance_capabilities(queue_active_model),
+      'desktop_2027' => desktop_2027_capabilities(queue_active_model),
+      'native_procedures' => native_procedure_capabilities,
       'saved_model_lifecycle' => { 'version' => 'saved-model-lifecycle.v1', 'close_reopen_saved_model' => Sketchup.respond_to?(:platform) && Sketchup.platform == :platform_osx,
                                    'requires_verified_saved_receipt' => true, 'close_ignore_changes' => false, 'application_restart' => false },
       'boolean_operations_sha256' => BOOLEAN_OPERATIONS_SHA256,
@@ -638,8 +686,10 @@ module AlmaSketchupMCP
       'model_revision_unique_entity_limit' => MODEL_REVISION_UNIQUE_ENTITY_LIMIT,
       'model_revision_unique_entities' => revision['unique_entities'],
       'model_revision_reachable_definitions' => revision['reachable_definitions'],
+      'model_geometry_digest' => revision['geometry_digest'],
       'model_revision_blockers' => revision['blockers'],
       'model_modified' => model.respond_to?(:modified?) ? model.modified? : nil,
+      'sketchup_version' => Sketchup.version,
       'plugin_version' => PLUGIN_VERSION,
       'queue_state' => 'idle',
       'capability_version' => RUNTIME_CAPABILITY_VERSION,
@@ -687,16 +737,38 @@ module AlmaSketchupMCP
     end
   end
 
-  def build_model(code, snapshot_detail: true)
+  def build_model(code, snapshot_detail: true, reviewed_timber_commit: false)
     model = nil
     profiling_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     operation_timings = []
+    @desktop_2027_results = []
     @geometry_edit_results = []
+    @native_procedure_results = []
     snapshot_elapsed_ms = nil
     previous_document_state_model = @document_state_model
     document = parse_dsl(code)
     model = active_model_or_new('build_model')
+    document.fetch('operations').each do |operation|
+      name = operation['op']
+      desktop_require!(model, desktop_feature_for(name)) if DESKTOP_2027_OPS.include?(name)
+    end
     @document_state_model = model
+    operations = document.fetch('operations')
+    native_build = operations.any? do |op|
+      op['op'].to_s.start_with?('native_procedure_') || op['op']=='native_timber_bay' ||
+        op.key?('native_timber_assembly') || op.key?('native_yf_dian')
+    end
+    read_snapshot = lambda do
+      timber = operations.any? do |op|
+        op.key?('native_yf_dian') || op.key?('native_timber_assembly') ||
+          op.key?('timber_source') || op['procedure_type'].to_s.start_with?('alma.timber.')
+      end
+      if snapshot_detail == false && timber
+        snapshot(model, include_detail_evidence:false, native_detail: :assembly)
+      else
+        snapshot(model, include_detail_evidence:snapshot_detail != false)
+      end
+    end
     built_snapshot = with_atomic_model_transaction(model, 'Alma Build Model') do
       validate_creation_scope!(model, document)
       document_state(model)['warnings'] = []
@@ -710,15 +782,39 @@ module AlmaSketchupMCP
       end
       persist_document_state(model)
       snapshot_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = snapshot(model, include_detail_evidence: snapshot_detail != false)
+      result = read_snapshot.call
       snapshot_elapsed_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - snapshot_started) * 1000
       result
     end
-    revision_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    revision = session_model_revision_report(model, built_snapshot)
+    # Commit can finish propagation and remove temporary definitions. Pair
+    # its final entity graph with the snapshot from that same committed state.
+    # The precommit serialization check and the host's receipt still stand.
+    receipt = built_snapshot['mutation_receipt']
+    begin
+      if native_build
+        snapshot_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        built_snapshot = read_snapshot.call
+        built_snapshot['mutation_receipt'] = receipt if receipt
+        snapshot_elapsed_ms += (Process.clock_gettime(Process::CLOCK_MONOTONIC)-snapshot_started)*1000
+      end
+      revision_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      revision = session_model_revision_report(model, built_snapshot)
+    rescue StandardError
+      raise unless receipt
+      raise QueueOperationError.new('The model committed, but its post-commit revision could not be read.',
+        { 'phase'=>'postcommit_readback','commit_state'=>'committed','commit_confirmed'=>true,'mutation_receipt'=>receipt })
+    end
+    built_snapshot['desktop_2027_results'] = @desktop_2027_results unless @desktop_2027_results.empty?
     built_snapshot['geometry_edits'] = @geometry_edit_results unless @geometry_edit_results.empty?
+    built_snapshot['native_procedure_results'] = @native_procedure_results unless @native_procedure_results.empty?
     built_snapshot['model_revision'] = revision['model_revision']
     built_snapshot['model_revision_complete'] = revision['complete']
+    unless revision['complete']
+      built_snapshot['model_revision_blockers'] = revision['blockers']
+      built_snapshot['model_revision_unique_entities'] = revision['unique_entities']
+      built_snapshot['model_revision_unique_entity_limit'] = MODEL_REVISION_UNIQUE_ENTITY_LIMIT
+      built_snapshot['model_revision_reachable_definitions'] = revision['reachable_definitions']
+    end
     built_snapshot['runtime_profile'] = {
       'source' => 'native_monotonic_clock', 'scope' => 'this_build_call_only',
       'operations' => operation_timings, 'snapshot_elapsed_ms' => snapshot_elapsed_ms,
@@ -726,7 +822,7 @@ module AlmaSketchupMCP
       'total_elapsed_ms' => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - profiling_started) * 1000,
       'includes_queue_wait' => false, 'quality_evidence' => false
     }
-    built_snapshot
+    reviewed_timber_commit && snapshot_detail == false ? reviewed_timber_commit_snapshot(built_snapshot, operations) : built_snapshot
   ensure
     @document_state_model = previous_document_state_model
   end
@@ -920,17 +1016,19 @@ module AlmaSketchupMCP
         { 'operation' => 'import_model', 'runtime' => 'queue', 'requested_mode' => 'replace', 'model_state_preserved' => true }
       )
     end
+    native_skp = File.extname(target).downcase == '.skp'
+    options = exchange_options(params.fetch('options', {}), target, :import) unless native_skp
     before_signature = snapshot_signature(snapshot(model))
     with_atomic_model_transaction(model, 'Alma Import Model') do
-      import_result = if File.extname(target).downcase == '.skp'
+      import_result = if native_skp
                         import_skp_model(model, target, params['options'] || {})
                       else
                         raise 'SketchUp model import is unavailable in this runtime' unless model.respond_to?(:import)
 
-                        ok = model.import(target)
+                        ok = options.empty? ? model.import(target) : model.import(target, options)
                         raise 'SketchUp did not confirm the model import.' unless ok
 
-                        { 'strategy' => 'model.import' }
+                        { 'strategy' => 'model.import', 'forwarded_option_keys' => options.keys.map(&:to_s) }
                       end
 
       result_snapshot = snapshot(model)
@@ -952,24 +1050,31 @@ module AlmaSketchupMCP
     model = active_model_or_new('export_model')
     target = non_empty_string(params['path'], 'export_model.path')
     target = File.expand_path(target)
-    FileUtils.mkdir_p(File.dirname(target))
     raise 'SketchUp model export is unavailable in this runtime' unless model.respond_to?(:export)
 
-    ok = model.export(target)
-    raise "Failed to export model: #{target}" unless ok && File.exist?(target)
+    options = exchange_options(params.fetch('options', {}), target, :export)
+    FileUtils.mkdir_p(File.dirname(target))
+    prior = File.stat(target) if File.file?(target)
+    ok = options.empty? ? model.export(target) : model.export(target, options)
+    current = File.stat(target) if File.file?(target)
+    changed = current && (!prior || [prior.size, prior.mtime, prior.ctime, prior.ino] != [current.size, current.mtime, current.ctime, current.ino])
+    raise "Failed to export model: #{target}" unless ok && changed && current.size.positive?
 
     {
       'kind' => 'export_model',
       'runtime' => 'queue',
       'format' => params['format'] || File.extname(target).delete_prefix('.'),
+      'forwarded_option_keys' => options.keys.map(&:to_s),
       'file_path' => target,
       'snapshot' => snapshot(model)
     }
   end
 
-  def get_model_info
+  def get_model_info(params = {})
     model = active_model_or_new('get_model_info')
-    model_info_payload(model, snapshot(model, include_detail_evidence: false))
+    result = model_info_payload(model, snapshot(model, include_detail_evidence: false))
+    result['desktop_2027'] = desktop_readback(model, params['desktop_2027']) if params.key?('desktop_2027')
+    result
   end
 
   def model_info_payload(model, model_snapshot)
@@ -995,6 +1100,7 @@ module AlmaSketchupMCP
       'material_names' => model_snapshot['material_names'],
       'component_definitions' => model_snapshot['component_definitions'],
       'component_definition_summaries' => model_snapshot['component_definition_summaries'],
+      'native_procedures' => model_snapshot['native_procedures'],
       'classification_schemas' => model_snapshot['classification_schemas'],
       'tags' => model_snapshot['tags'],
       'scenes' => model_snapshot['scenes']
@@ -1037,10 +1143,18 @@ module AlmaSketchupMCP
     recursive_roots = params['recursive_roots']
     assembly_projection = params['assembly_projection'] == true
     raise 'assembly_projection requires read-only adoption' if assembly_projection && !read_only
+    compact_catalogs = params['committed_assembly_catalog_refs'] == true
+    raise 'Committed assembly readback requires explicit recursive roots' if compact_catalogs &&
+      !(read_only && recursive && assembly_projection && recursive_roots)
     if recursive_roots
       raise 'recursive_roots requires read-only recursive adoption and distinct root pid paths' unless read_only && recursive && recursive_roots.is_a?(Array) && recursive_roots.length.between?(1, 32) && recursive_roots.uniq.length == recursive_roots.length && recursive_roots.all? { |root| root.is_a?(String) && root.match?(/\Apid:[1-9]\d*\z/) }
       available = model.entities.to_a.select { |entity| entity.is_a?(Sketchup::Group) || entity.is_a?(Sketchup::ComponentInstance) }.map { |entity| "pid:#{entity_persistent_id(entity)}" }
       raise 'recursive_roots contains a missing top-level container' unless (recursive_roots - available).empty?
+    end
+    focus_paths = params['assembly_focus_paths']
+    if focus_paths
+      raise 'Invalid focused assembly paths' unless assembly_projection && recursive && recursive_roots && focus_paths.is_a?(Array) &&
+        focus_paths.size.between?(1,32) && focus_paths.all? { |p| p.is_a?(String) && p.match?(/\Apid:[1-9]\d*(?:\.[1-9]\d*){1,63}\z/) && recursive_roots.include?(p.split('.').first) }
     end
     recursive_limit = positive_integer(params['recursive_limit'] || params['recursiveLimit'] || 500, 'adopt_open_model.recursive_limit')
     adopted = 0
@@ -1050,7 +1164,7 @@ module AlmaSketchupMCP
       adoptable_entities(model).each do |entity|
         existing += 1 if entity_id(entity)
       end
-      return adoption_result(
+      report = adoption_result(
         model,
         read_only: true,
         adopted: adopted,
@@ -1059,8 +1173,25 @@ module AlmaSketchupMCP
         recursive_limit: recursive_limit,
         recursive_roots: recursive_roots,
         assembly_projection: assembly_projection,
+        **(focus_paths ? {focus_paths:focus_paths} : {}),
         structural_probe_options: structural_probe_options
       )
+      if params['include_selection_paths'] == true
+        prefix = model.active_path || []
+        report['selection_count'] = model.selection.length
+        report['selected_occurrences'] = model.selection.take(32).map do |entity|
+          occurrence = Sketchup::InstancePath.new(prefix + [entity])
+          definition = entity.respond_to?(:definition) ? entity.definition : nil
+          painted = ([entity] + prefix.reverse).find { |item| item.respond_to?(:material) && item.material }
+          { 'entity_path' => "pid:#{occurrence.persistent_id_path}", 'entity_type' => entity.typename,
+            'world_transform' => occurrence.transformation.to_a,
+            'world_origin_mm' => point_to_mm(occurrence.transformation.origin),
+            'assigned_material' => entity.respond_to?(:material) ? entity.material&.name : nil,
+            'effective_material' => painted&.material&.name,
+            'definition_occurrences' => definition&.respond_to?(:count_used_instances) ? definition.count_used_instances : nil }
+        end
+      end
+      return compact_catalogs ? encode_committed_assembly_catalogs(report) : report
     end
 
     with_atomic_model_transaction(model, 'Alma Adopt Open Model') do
@@ -1090,8 +1221,26 @@ module AlmaSketchupMCP
     end
   end
 
-  def adoption_result(model, read_only:, adopted:, existing:, recursive:, recursive_limit:, structural_probe_options:, recursive_roots: nil, assembly_projection: false)
-    model_snapshot = snapshot(model, include_detail_evidence: !assembly_projection)
+  def encode_committed_assembly_catalogs(report)
+    # These public fields alias the exact snapshot arrays in adoption_result.
+    # Encode references only after the full revision and scope have been read.
+    snapshot = report.fetch('snapshot')
+    references = { 'version' => 1 }
+    { 'report' => %w[component_definition_summaries classification_schemas],
+      'model_info' => %w[component_definitions component_definition_summaries native_procedures classification_schemas] }.each do |location, fields|
+      owner = location == 'report' ? report : report.fetch('model_info')
+      references[location] = fields.select do |key|
+        next false unless snapshot.key?(key) && owner.key?(key) && owner[key].equal?(snapshot[key])
+        owner.delete(key)
+        true
+      end
+    end
+    report['assembly_catalog_refs'] = references
+    report
+  end
+
+  def adoption_result(model, read_only:, adopted:, existing:, recursive:, recursive_limit:, structural_probe_options:, recursive_roots: nil, assembly_projection: false, focus_paths: nil)
+    model_snapshot = snapshot(model, include_detail_evidence: !assembly_projection, native_detail: assembly_projection ? :assembly : :full)
     merkle = assembly_projection ? model_revision_merkle_graph(model, model_snapshot) : nil
     entities = filtered_entity_snapshots(model_snapshot, { 'includeHidden' => true }).map do |entity|
       entity.merge(
@@ -1101,9 +1250,18 @@ module AlmaSketchupMCP
         'allowed_operations' => occurrence_allowed_operations(entity['entity_type'])
       )
     end
-    recursive_result = recursive ? recursive_entity_index(model, recursive_limit, roots: recursive_roots, assembly_projection: assembly_projection, definition_reports: merkle && merkle['definition_reports']) : nil
+    recursive_result = recursive ? recursive_entity_index(model, recursive_limit, roots: recursive_roots, assembly_projection: assembly_projection, definition_reports: merkle && merkle['definition_reports'], **(focus_paths ? {focus_paths:focus_paths} : {})) : nil
     recursive_index = recursive_result ? recursive_result['entries'] : nil
-    revision = session_model_revision_report(model, model_snapshot, merkle_graph: merkle)
+    managed_file = assembly_projection && model.respond_to?(:path) && File.basename(model.path.to_s) == 'model.skp' &&
+      File.basename(File.dirname(File.dirname(model.path.to_s))) == 'model-deliveries-v1'
+    clean_delivery = managed_file && model.respond_to?(:modified?) && model.modified? == false && Sketchup.version.to_i == 27
+    file_guid = begin
+      Sketchup::Skp.read_guid(model.path).to_s if clean_delivery && defined?(Sketchup::Skp)
+    rescue ArgumentError, IOError, SystemCallError, RuntimeError
+      nil
+    end
+    revision = session_model_revision_report(model, model_snapshot, merkle_graph: merkle, pre_desktop: clean_delivery)
+
     result = {
       'kind' => 'adopt_open_model',
       'version' => '2026-07-existing-model-editing.1',
@@ -1124,12 +1282,16 @@ module AlmaSketchupMCP
       'model_identity' => session_model_identity(model),
       'model_revision' => revision['model_revision'],
       'model_revision_complete' => revision['complete'],
+      'pre_desktop_revision' => revision['pre_desktop_revision'],
+      'saved_file_guid' => file_guid,
+      'sketchup_api_major' => Sketchup.version.to_i,
       'model_revision_total_seen' => revision['recursive_total_seen'],
       'model_revision_indexed' => revision['recursive_indexed'],
       'model_revision_strategy' => revision['strategy'],
       'model_revision_unique_entity_limit' => MODEL_REVISION_UNIQUE_ENTITY_LIMIT,
       'model_revision_unique_entities' => revision['unique_entities'],
       'model_revision_reachable_definitions' => revision['reachable_definitions'],
+      'model_geometry_digest' => revision['geometry_digest'],
       'model_revision_blockers' => revision['blockers'],
       'model_modified' => model.respond_to?(:modified?) ? model.modified? : nil,
       'classification_schemas' => model_snapshot['classification_schemas'],
@@ -1336,6 +1498,9 @@ module AlmaSketchupMCP
     model = queue_active_model
     return model if editable_model?(model)
 
+    if @queue_request_no_document || (@queue_request_model && @queue_request_model_closed)
+      raise QueueGuardError.new('HANDSHAKE_DOCUMENT_MISMATCH', "#{method_name} has no bound open document. Focus a model and reconnect.")
+    end
     Sketchup.new_model if Sketchup.respond_to?(:new_model)
     model = queue_active_model
     return model if editable_model?(model)
@@ -1568,6 +1733,7 @@ module AlmaSketchupMCP
         'tag' => item['tag'],
         'classification' => item['classification'],
         'native_classification' => item['native_classification'],
+        'native_procedure' => item['native_procedure'],
         'attributes' => item['attributes'],
         'texture_transform' => item['texture_transform'],
         'face_uvs' => item['face_uvs'],
@@ -1598,11 +1764,12 @@ module AlmaSketchupMCP
     token.empty? ? 'adopted' : token
   end
 
-  def recursive_entity_index(model, limit, roots: nil, assembly_projection: false, definition_reports: nil)
+  def recursive_entity_index(model, limit, roots: nil, assembly_projection: false, definition_reports: nil, focus_paths: nil)
     state = {
       'entries' => [],
       'total_seen' => 0,
       'recursive_roots' => roots,
+      'focus_branches' => Array(focus_paths).flat_map { |p| keys=p.split('.'); (3...keys.size).map { |n| keys.first(n).join('.') } }.to_h { |p| [p,true] },
       'assembly_projection' => assembly_projection,
       'definition_reports' => definition_reports || {},
       'classification_schemas' => classification_schema_catalog(model),
@@ -1631,7 +1798,9 @@ module AlmaSketchupMCP
 
       # Root plus two assembly levels are explicit; every omitted descendant
       # remains covered by the full native Merkle digest at the boundary.
-      next if state['assembly_projection'] && ancestors.length >= 2
+      if state['assembly_projection'] && ancestors.length >= 2
+        next unless state['focus_branches']&.any? && state['focus_branches'].key?("pid:#{path_entities.map { |e| entity_persistent_id(e) }.join('.')}")
+      end
       next if ancestors.empty? && state['recursive_roots'] && !state['recursive_roots'].include?("pid:#{entity_persistent_id(entity)}")
       definition = entity.definition
       definition_key = entity_persistent_id(definition) || definition.name.to_s
@@ -1641,19 +1810,54 @@ module AlmaSketchupMCP
     end
   end
 
+  # Count instances at every placed path by propagating multiplicities through
+  # the shared definition DAG. Native geometry collections are read once.
   def definition_occurrence_counts(model)
-    counts = Hash.new(0)
-    walk = lambda do |entities, stack|
-      entities.grep(Sketchup::Group).concat(entities.grep(Sketchup::ComponentInstance)).each do |instance|
+    children = {}
+    definitions = {}
+    order = []
+    active = {}
+    cyclic = false
+    edges = lambda do |entities|
+      entities.grep(Sketchup::Group).concat(entities.grep(Sketchup::ComponentInstance)).each_with_object(Hash.new(0)) do |instance, multiplicities|
         definition = instance.definition
         key = entity_persistent_id(definition) || definition.name.to_s
-        counts[key] += 1
-        next if stack.include?(key)
-
-        walk.call(definition.entities, stack + [key])
+        definitions[key] ||= definition
+        multiplicities[key] += 1
       end
     end
-    walk.call(model.entities, [])
+    roots = edges.call(model.entities)
+    visit = lambda do |key|
+      if active[key]
+        cyclic = true
+        next
+      end
+      next if children.key?(key)
+      active[key] = true
+      children[key] = edges.call(definitions.fetch(key).entities)
+      children[key].each_key { |child| visit.call(child) }
+      active.delete(key)
+      order << key
+    end
+    roots.each_key { |key| visit.call(key) }
+    counts = Hash.new(0)
+    if cyclic
+      # Preserve the existing convention on malformed cycles. Count the closing
+      # reference as an occurrence and stop that branch before entering it.
+      walk = lambda do |items, factor, stack|
+        items.each do |key, placements|
+          occurrences = factor * placements
+          counts[key] += occurrences
+          walk.call(children.fetch(key), occurrences, stack + [key]) unless stack.include?(key)
+        end
+      end
+      walk.call(roots, 1, [])
+    else
+      counts.merge!(roots)
+      order.reverse_each do |key|
+        children.fetch(key).each { |child, placements| counts[child] += counts[key] * placements }
+      end
+    end
     counts
   end
 
@@ -1706,6 +1910,7 @@ module AlmaSketchupMCP
       'persistent_id' => entity_persistent_id(entity),
       'transformation' => instance_path.transformation.to_a,
       'world_transform' => instance_path.transformation.to_a,
+      'world_origin_mm' => point_to_mm(instance_path.transformation.origin),
       'transform' => entity.respond_to?(:get_attribute) ? entity_object_transform(entity) : nil,
       'bounding_box' => entity.respond_to?(:bounds) ? bounds_hash(entity.bounds) : nil,
       'material' => entity.respond_to?(:material) && entity.material ? entity.material.name : nil,
@@ -1713,6 +1918,15 @@ module AlmaSketchupMCP
       'tag' => entity.respond_to?(:layer) && entity.layer ? entity.layer.name : nil,
       'classification' => entity.respond_to?(:get_attribute) ? entity_classification(entity) : nil,
       'native_classification' => native_classification,
+      'native_procedure' => if entity.respond_to?(:definition) && entity.definition.respond_to?(:procedural?) && entity.definition.procedural?
+                              state['native_procedures_by_definition'] ||= {}
+                              key = snapshot_definition_key(entity.definition)
+                              state['native_procedures_by_definition'][key] ||= if state['assembly_projection']
+                                                                                assembly_native_procedure_snapshot(entity.definition)
+                                                                              else
+                                                                                native_procedure_snapshot(entity.definition)
+                                                                              end
+                            end,
       'attributes' => entity.respond_to?(:get_attribute) ? entity_attributes(entity) : nil,
       'texture_transform' => entity.respond_to?(:get_attribute) ? entity_texture_transform(entity) : nil,
       'face_uvs' => entity.respond_to?(:get_attribute) ? entity_face_uvs(entity) : nil,
@@ -2045,6 +2259,8 @@ module AlmaSketchupMCP
 
   def apply_operation(model, operation)
     case operation['op']
+    when *DESKTOP_2027_OPS
+      @desktop_2027_results << desktop_apply(model, operation)
     when 'edit_geometry'
       edit_model_geometry_operation(model, operation)
     when 'reset'
@@ -2053,6 +2269,8 @@ module AlmaSketchupMCP
       reset_document_state(model)
     when 'material'
       ensure_material(operation)
+    when 'update_pbr_material'
+      update_pbr_material(model, operation)
     when 'environment_define'
       environment_define(model, operation)
     when 'environment_update'
@@ -2111,6 +2329,19 @@ module AlmaSketchupMCP
       replace_component_definition(model, operation)
     when 'place_component_asset', 'replace_component_asset'
       apply_native_component_asset(model, operation)
+    when 'native_timber_bay'
+      raise 'native_timber_bay requires SketchUp 2027 and the registered timber families' unless defined?(TimberProcedures) && TimberProcedures.respond_to?(:register!)
+      TimberProcedures.create_window_bay!(model, operation)
+    when 'native_procedure_attach'
+      apply_native_procedure(model, operation)
+    when 'native_procedure_update'
+      apply_native_procedure(model, operation)
+    when 'native_procedure_detach'
+      apply_native_procedure(model, operation)
+    when 'native_procedure_edit_controls'
+      apply_native_procedure(model, operation)
+    when 'native_procedure_recompute'
+      apply_native_procedure(model, operation)
     when 'explode_entity'
       explode_entity(model, operation)
     when 'erase_entities'
@@ -2273,6 +2504,8 @@ module AlmaSketchupMCP
   end
 
   def object_reference(operation, op_name)
+    return native_procedure_reference(operation, op_name) if NATIVE_PROCEDURE_OPERATIONS.include?(op_name)
+
     raw_entity_path = operation['entity_path'] || operation['entityPath'] || operation['target_path'] || operation['targetPath']
     if raw_entity_path
       allowed = %w[edit_geometry delete rename set_material set_visibility transform_object assign_tag attribute remove_attribute classification texture_transform set_face_material reverse_face pushpull_face set_edge_properties duplicate_entity replace_component_definition replace_component_asset explode_entity erase_entities transform_entities cut_hole cut_slot cut_recess add_boss add_raised_rib boolean_union boolean_difference boolean_intersect manifold_check manifold_repair]

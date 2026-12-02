@@ -141,16 +141,23 @@ function tilesFor(face,p,detail) {
 }
 export function buildRoofGeometry(layout,p,frame,detail) {
   const surface=solveRoofFaces(layout,p,frame),boards=[],rafters=[],fascia=[],tiles=[];
+  const rafterRuns=[];
   for(const face of surface.faces) {
     boards.push(surfaceMesh(face,p.board_thickness_mm));tiles.push(tilesFor(face,p,detail));
     const low=face.minU??-face.extent,high=face.maxU??face.extent;
     const n=Math.ceil((high-low)/p.rafter_spacing_mm);
+    const segmentStart=rafters.length;
     for(let i=0;i<=n;i++) {
       const u=low+(high-low)*i/n,a=face.near(u),b=face.far(u);
       if(b-a<p.rafter_width_mm)continue;
       // Vertical-section rafters lap purlins at the shared support line.
       const stops=[a,...[face.support_half,face.support_half+(face.outer-face.support_half)/2].filter(v=>v>a&&v<b),b];
       for(let k=1;k<stops.length;k++)rafters.push(verticalRafter(face.point(u,stops[k-1]),face.point(u,stops[k]),p.rafter_width_mm,p.rafter_height_mm));
+    }
+    if(layout.segments.length===1 && face.segment_id && !face.boundary_types.includes('miter')) {
+      const sections=(rafters.length-segmentStart)/(n+1);
+      if(Number.isInteger(sections) && sections>0)rafterRuns.push({id:face.id,count:n+1,sections,segment_start:segmentStart,
+        path:[face.point(low,0),face.point(high,0)]});
     }
     const [a,b]=face.eave.map(([u,v])=>plus(face.point(u,v),[0,0,-p.rafter_height_mm/2]));
     if(Math.hypot(...a.map((x,i)=>x-b[i]))>1)fascia.push(taggedBeam(a,b,40,p.rafter_height_mm));
@@ -160,5 +167,5 @@ export function buildRoofGeometry(layout,p,frame,detail) {
     const center=[layout.width/2,0,0],at=d=>[center[0]+sx*d,sy*d,surface.underside(d)];
     rafters.push(verticalRafter(at(0),at(surface.half),90,p.rafter_height_mm),verticalRafter(at(surface.half),at(surface.outer),90,p.rafter_height_mm));
   }
-  return {surface,boards:mergeMeshes(boards),rafters:mergeMeshes(rafters),fascia:mergeMeshes(fascia),tiles:mergeMeshes(tiles)};
+  return {surface,rafterRuns,boards:mergeMeshes(boards),rafters:mergeMeshes(rafters),fascia:mergeMeshes(fascia),tiles:mergeMeshes(tiles)};
 }

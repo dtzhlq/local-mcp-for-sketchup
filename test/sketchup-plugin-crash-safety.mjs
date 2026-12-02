@@ -81,7 +81,10 @@ const saveVersionBody = methodBody(source, 'save_model_version', 'open_model');
 assert.match(saveVersionBody, /keep_session[\s\S]*save_model_copy\(target\)/);
 
 const dispatchBody = methodBody(source, 'dispatch', 'assert_transport_guard!');
-assert.match(dispatchBody, /assert_transport_guard!\(method, params, transport_guard\)/);
+const guardIndex = dispatchBody.indexOf('assert_transport_guard!(method, params, header_guard)');
+assert.ok(guardIndex >= 0 && guardIndex < dispatchBody.indexOf('case method'), 'validate the transport guard before dispatching writes');
+assert.match(dispatchBody, /header_guard = guarded_summary[^\n]*: transport_guard/);
+assert.match(dispatchBody, /assert_transport_binding!\(transport_guard, 'model_revision', observed/);
 const guardBody = methodBody(source, 'assert_transport_guard!', 'assert_transport_binding!');
 assert.match(guardBody, /HANDSHAKE_REQUIRED/);
 assert.match(guardBody, /HANDSHAKE_SESSION_MISMATCH/);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { bindCurrentVerificationPaths } from '../src/model-accessibility-parameter-verification.mjs';
 import { sha256Canonical } from '../src/agent-contract.mjs';
 import { freezeDetailSpecification } from '../src/detail-quality.mjs';
 import { compileModelAccessibilityTask } from '../src/model-accessibility-tasks.mjs';
@@ -186,6 +187,7 @@ for (const mutate of [
   x => { x.specification_hash = 'forged'; },
   x => { x.results[0].first_entity_path = 'pid:999'; },
   x => { x.results[0].first_geometry_context = 'pid:999.1'; },
+  x => { x.results[0].first_geometry_contexts = ['pid:999.1']; },
   x => { x.results[0].tolerance_mm = 100; },
   x => { x.results[0].method = 'bounding_box_contact'; },
   x => { x.results[0].measured_distance_mm = NaN; },
@@ -201,6 +203,32 @@ const ambiguous = fixture(); ambiguous.summary.recursive_index.push(copy(ambiguo
 assert.equal((await measure(ambiguous)).results[0].status, 'unverified');
 const unsupported = fixture(); unsupported.snapshot.contexts[0].faces = [];
 assert.equal((await measure(unsupported)).results[0].status, 'unsupported');
+const regenerated=fixture();
+const [rootId,partId,leafId]=regenerated.spec.native_joint_checks[0].first_instance_path;
+const index=regenerated.summary.recursive_index;
+const rowFor=ids=>index.find(row=>row.entity_path===regenerated.paths.get(JSON.stringify(ids)));
+const root=rowFor([rootId]),parent=rowFor([rootId,partId]),leaf=rowFor([rootId,partId,leafId]);
+root.native_procedure={procedure_type:'alma.timber.assembly'};
+parent.native_procedure={procedure_type:'alma.timber.generic.path_frame'};
+leaf.path_segments.at(-1).reference=leafId;
+assert.equal((await measure(regenerated)).results[0].status,'pass');
+const savedParent=parent.parent_entity_path;
+parent.parent_entity_path='pid:999999';
+assert.equal((await measure(regenerated)).results[0].status,'unverified');
+parent.parent_entity_path=savedParent;
+root.native_procedure=null;
+assert.equal((await measure(regenerated)).results[0].status,'unverified');
+const arrayModel=fixture();
+const repeated=arrayModel.snapshot.contexts.pop();
+const program={entity_path:repeated.entity_path,definition_name:'Checked Rafter Array',faces:[]};
+arrayModel.summary.component_definition_summaries=[{name:program.definition_name,native_procedure:{procedure_type:'copy_along'}}];
+arrayModel.snapshot.contexts.push(program,{...repeated,entity_path:program.entity_path+'.1',faces:[{triangles:plane(100)}]},
+  {...repeated,entity_path:program.entity_path+'.2',faces:[{triangles:plane(0)}]});
+const arrayJoint=(await measure(arrayModel)).results.at(-1);
+assert.equal(arrayJoint.measured_distance_mm,0);
+assert.equal(arrayJoint.second_geometry_contexts.length,2);
+arrayModel.snapshot.contexts.push({...repeated,entity_path:program.entity_path.replace(/\.100$/,'.999')});
+assert.equal((await measure(arrayModel)).results.at(-1).status,'unsupported');
 const overBudget = fixture();
 overBudget.snapshot.contexts[0].faces[0].triangles = Array.from({ length: 1500 }, () => plane(0)[0]);
 overBudget.snapshot.contexts[1].faces[0].triangles = Array.from({ length: 1500 }, () => plane(0)[0]);
@@ -213,4 +241,10 @@ legacy.creation.frozen_spec = freezeDetailSpecification(legacy.creation.frozen_s
 assert.equal(evaluate(legacy, null).evidence_level, 'compiler_expected_coordinates');
 assert.deepEqual(evaluate(legacy, null).issues, []);
 assert.equal(evaluateTraditionalAssemblyQuality(legacy).quality_status, 'pass', 'Existing frozen specifications without native sampling remain compatible.');
+const editedRoots = ['west', 'east'];
+const required = editedRoots.map(root => ({ first_instance_path: [root, 'frame', 'column'], second_instance_path: [root, 'frame', 'beam'] }));
+const mappings = bindCurrentVerificationPaths({ frozen_spec: { specification: { native_joint_checks: required } }, identity_map: { column: 'original-column' } },
+  { entries: editedRoots.map((name, i) => ({ logical_instance_id: name, target: { entity_path: 'pid:'+(10+i) }, identity_map: { column: name+'-current-column' } })) },
+  { nodes: editedRoots.map((name, i) => ({ node_type: 'occurrence', entity_path: 'pid:'+(10+i), reference: name+'-root' })) });
+for (const name of editedRoots) assert.deepEqual(mappings[JSON.stringify([name, 'frame', 'column'])], [name+'-root', 'frame', name+'-current-column']);
 console.log('Traditional joint offline fixtures: native surface gaps, tolerance, revision/document/identity/hash binding, bounded unsupported states and legacy compatibility passed. No live SketchUp acceptance claimed.');

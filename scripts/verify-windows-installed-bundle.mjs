@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PRODUCT_VERSION } from '../src/version.mjs';
 import { TOOL_NAMES } from '../src/tool-registry.mjs';
-import { serviceBundleRuntimeDirectories } from './package-service-bundle.mjs';
+import { serviceBundleExampleFiles, serviceBundleQaFiles, serviceBundleRuntimeDirectories } from './package-service-bundle.mjs';
 
 const [bundleArg, reportArg, archiveArg] = process.argv.slice(2);
 assert.ok(bundleArg && reportArg && archiveArg, 'Expected bundle, report and archive paths.');
@@ -40,6 +40,11 @@ for (const directory of serviceBundleRuntimeDirectories) {
     sourceFiles.push(`${sha256(bytes)}  ${relative}`);
   }
 }
+for (const file of [...serviceBundleExampleFiles, ...serviceBundleQaFiles]) {
+  const expected = sha256(await fs.readFile(path.join(sourceRoot, file)));
+  assert.equal(sha256(await fs.readFile(path.join(app, file))), expected, file);
+  sourceFiles.push(`${expected}  ${file}`);
+}
 for (const file of ['package.json', 'package-lock.json']) {
   assert.equal(sha256(await fs.readFile(path.join(app, file))),
     sha256(await fs.readFile(path.join(sourceRoot, 'release', `public-${file}`))), file);
@@ -47,7 +52,7 @@ for (const file of ['package.json', 'package-lock.json']) {
 
 const stateRoot = path.join(app, '.windows-verification-state');
 const testRoot = path.join(app, 'test');
-const exampleRoot = path.join(app, 'examples');
+const exampleRoot = path.join(app, 'examples', 'cad-kernel');
 for (const directory of [stateRoot, testRoot, exampleRoot]) {
   await assert.rejects(fs.lstat(directory), { code: 'ENOENT' });
 }
@@ -62,9 +67,38 @@ let protocol;
 const checks = {};
 try {
   protocol = await checkMcp();
+  const configPath = path.join(stateRoot, 'cursor', 'mcp.json');
+  const configureArgs = [path.join(app, 'src/installer/configure-client.mjs'), '--client', 'cursor',
+    '--bundle-root', bundle, '--sketchup-year', '2026', '--config-path', configPath, '--allowed-config-root', stateRoot];
+  const configure = () => JSON.parse(execFileSync(process.execPath, configureArgs, { env: testEnv, encoding: 'utf8' }));
+  const configured = configure();
+  assert.equal(configured.changed, true);
+  assert.equal(configured.server_id, 'local-mcp-for-sketchup');
+  const servers = JSON.parse(await fs.readFile(configPath, 'utf8')).mcpServers;
+  assert.equal(servers[configured.server_id].command, path.join(bundle, 'node', 'node.exe'));
+  assert.equal(configure().changed, false);
+  checks.configure_sketchup_2026 = { passed: true };
+  if (meta.sketchup_majors?.includes(2027)) {
+    const installer = await import(pathToFileURL(path.join(app,'src/installer/configure-client.mjs')));
+    const configure2027 = () => installer.configureInstalledBundle({ bundleRoot:bundle,clientId:'cursor',
+      sketchUpYear:2027,configPath,allowedConfigRoot:stateRoot,homeDir:stateRoot });
+    const alongside = await configure2027();
+    assert.equal(alongside.changed,true);
+    assert.equal(alongside.server_id,'local-mcp-for-sketchup-2027');
+    assert.equal((await configure2027()).changed,false);
+    const entries = JSON.parse(await fs.readFile(configPath,'utf8')).mcpServers;
+    assert.equal(entries[configured.server_id].command,path.join(bundle,...meta.entrypoint.command_relative.split('/')));
+    assert.equal(entries[alongside.server_id].env.ALMA_SKETCHUP_HOST_YEAR,'2027');
+    const descriptor = JSON.parse(await fs.readFile(path.join(stateRoot,'.sketchup-mcp-replica','hosts',
+      '2027','timber-rule-runtime.json'),'utf8'));
+    assert.equal(descriptor.worker,await fs.realpath(path.join(bundle,...meta.timber_rule_worker.split('/'))));
+    assert.equal(descriptor.executable,await fs.realpath(process.execPath));
+    assert.equal(descriptor.worker_sha256,sha256(await fs.readFile(descriptor.worker)));
+    checks.configure_sketchup_2027 = { passed:true,native_runtime_verified:false };
+  }
   // Only fixtures are copied. Imports resolve to installed src/node_modules,
   // and Windows never runs npm install or uses checkout dependencies.
-  await fs.cp(path.join(sourceRoot, 'examples/cad-kernel'), path.join(exampleRoot, 'cad-kernel'), { recursive: true });
+  await fs.cp(path.join(sourceRoot, 'examples/cad-kernel'), exampleRoot, { recursive: true });
   for (const [name, fixture] of [
     ['image_structure', 'image-structure.mjs'],
     ['cad_geometry_and_editing', 'cad-kernel/core.mjs'],

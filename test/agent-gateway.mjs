@@ -382,10 +382,14 @@ try {
   ];
   const nonCreationOperations = new Set([
     ...reviewedExistingEditOperations,
+    // Resource and document operations require scoped editing, not additive creation.
+    'hatch_define', 'hatch_update', 'hatch_assign', 'hatch_remove', 'crs_set', 'crs_clear', 'entities_copy',
+    // Procedure operations modify existing definitions through reviewed editing.
+    'native_procedure_attach', 'native_procedure_update', 'native_procedure_recompute', 'native_procedure_detach', 'native_procedure_edit_controls',
     // Generated shapes are expanded to reviewed mesh operations before this policy.
     'cad_shape', 'sweep_profile', 'loft_profiles_v2', 'edit_geometry',
     'uv_project_planar', 'uv_project_box', 'face_uv',
-    'reset', 'level', 'component_definition', 'material', 'tag', 'image_reference', 'image_plane',
+    'reset', 'level', 'component_definition', 'material', 'update_pbr_material', 'tag', 'image_reference', 'image_plane',
     'camera', 'scene', 'style', 'shadow', 'rendering_options', 'selection',
     'environment_define', 'environment_update', 'environment_activate', 'style_load', 'style_activate'
     , 'section_plane', 'section_plane_activate'
@@ -443,6 +447,13 @@ try {
     operations: [{ op: 'delete', name: 'Existing_Box' }],
     idempotencyKey: 'gateway-block-target-edit'
   });
+  for (const operation of [
+    { op: 'native_procedure_attach', target_id: 'Existing_Instance', instance_policy: 'single', procedure_type: 'copy_along', parameters: { distribution: 'count', count: 5 } },
+    { op: 'native_procedure_update', target_id: 'Existing_Instance', instance_policy: 'single', parameters: { count: 7 } },
+    { op: 'native_procedure_recompute', target_id: 'Existing_Instance', instance_policy: 'single' }
+  ]) {
+    await blockedGatewayDsl({ operations: [operation], idempotencyKey: `gateway-block-${operation.op}` });
+  }
   const isolatedDefinition = await policyBridge.start_agent_task({
     intent: 'create_model', instruction: 'Create a fresh definition without replacing the existing one.',
     idempotency_key: 'gateway-isolate-definition-name',

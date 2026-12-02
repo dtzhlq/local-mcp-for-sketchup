@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { recordQueueTiming, queueTimingDiagnostics, summarizeQueueTiming } from './execution-timing.mjs';
 import { defaultQueueDir, defaultResponseDir } from './paths.mjs';
 import { materializeDslAssetPaths } from './dsl-asset-paths.mjs';
+import { managedTimberRootUpdate } from './native-procedures.mjs';
 import { AgentContractError } from './agent-contract.mjs';
 import { assertStructuralProbeResult, normalizeStructuralProbeOptions } from './model-adoption.mjs';
 
@@ -123,9 +124,10 @@ export class QueueRuntime {
     return this.call('reset_model', {});
   }
 
-  async buildModel(code, { snapshotDetail = true } = {}) {
+  async buildModel(code, { snapshotDetail = true, reviewedTimberCommit = false } = {}) {
     const queueReadyCode = materializeDslAssetPaths(code, { repoRoot: this.repoRoot });
-    return this.call('build_model', { code: queueReadyCode, snapshot_detail: snapshotDetail });
+    return this.call('build_model', { code: queueReadyCode, snapshot_detail: snapshotDetail,
+      ...(reviewedTimberCommit ? {_response_projection:'reviewed-timber-commit.v1'} : {}) });
   }
 
   async saveModel({ outputPath, keepSession = true, snapshotDetail = true } = {}) {
@@ -202,8 +204,8 @@ export class QueueRuntime {
     return this.call('list_entities', options);
   }
 
-  async getModelInfo() {
-    return this.call('get_model_info', {});
+  async getModelInfo(options = {}) {
+    return this.call('get_model_info', options);
   }
 
   async adoptOpenModel(options = {}) {
@@ -395,6 +397,53 @@ export class QueueRuntime {
   // Internal creation recovery: expected identities come from the server's
   // frozen task DSL, never from a client-supplied snapshot. Persist first so a
   // crash after consumption can only resume finalization, not replay creation.
+  // Read only an original timed-out request identified by the task store.
+  // Capturing the native commit is independent of subsequent model readback.
+  async consumeLateTimberUpgrade({requestId, operation, startedAt, persist, allowMissing = false}) {
+    const match = QUEUE_REQUEST_ID_PATTERN.exec(requestId);
+    if (!match || typeof persist !== 'function' || !(operation?.op === 'native_procedure_attach' || managedTimberRootUpdate(operation))
+      || !operation.procedure_type?.startsWith('alma.timber.') || operation.instance_policy !== 'single'
+      || Number(match.groups.createdAtMs) < Date.parse(startedAt) || !Number.isFinite(Date.parse(startedAt))) {
+      throw recoveryIntegrityError(requestId, 'invalid_timber_request');
+    }
+    return this.withExclusiveAccess(async () => {
+      await assertQueueAndProcessingIdle(this, requestId);
+      const files = (await readDirectoryEntries(this.responseDir)).filter(name => name.endsWith('.json'));
+      if (allowMissing && !files.includes(requestId + '.json')) return;
+      if (!files.length) throw new AgentContractError('MUTATION_RECOVERY_REQUIRED', 'The original native conversion response has not arrived.');
+      if (files.length !== 1 || files[0] !== requestId + '.json') throw recoveryIntegrityError(requestId, 'exact_response_required');
+      const file = path.join(this.responseDir, files[0]);
+      const before = await assertRegularRecoveryFile(file, requestId);
+      if (before.size > 64 * 1024 * 1024) throw recoveryIntegrityError(requestId, 'response_too_large');
+      const envelope = JSON.parse(await fs.readFile(file, 'utf8'));
+      const snapshot = envelope?.result, receipt = snapshot?.mutation_receipt;
+      const result = snapshot?.native_procedure_results?.[0];
+      const pathPattern = /^pid:[1-9]\d*(?:\.[1-9]\d*)*$/;
+      const leaf = entityPath => entityPath.slice(4).split('.').at(-1);
+      if (!isSuccessfulQueueEnvelope(envelope) || snapshot?.native_procedure_results?.length !== 1
+        || result.operation !== operation.op || result.instance_policy !== 'single'
+        || !pathPattern.test(operation.entity_path) || result.entity_path_before !== operation.entity_path || !pathPattern.test(result.entity_path_after)
+        || result.entity_path_before.split('.').length !== result.entity_path_after.split('.').length
+        || result.affected_paths_after?.length !== 1 || result.affected_paths_after[0] !== result.entity_path_after
+        || !result.affected_paths_before?.includes(operation.entity_path)
+        || (operation.op === 'native_procedure_update' && result.entity_path_after !== operation.entity_path)
+        || result.persistent_id_before !== leaf(operation.entity_path)
+        || result.persistent_id_after !== leaf(result.entity_path_after)
+        || result.native_procedure?.procedure_type !== operation.procedure_type
+        || receipt?.kind !== 'sketchup_mutation_receipt' || receipt.version !== 'mutation-receipt.v1'
+        || receipt.operation !== 'Alma Build Model' || receipt.commit_state !== 'committed'
+        || !(Date.parse(receipt.committed_at) >= Number(match.groups.createdAtMs) - 1_000)
+        || snapshot.model_revision_complete !== true || !/^sha256:[a-f0-9]{64}$/.test(snapshot.model_revision || '')) {
+        throw recoveryIntegrityError(requestId, 'committed_timber_upgrade_mismatch');
+      }
+      await assertQueueAndProcessingIdle(this, requestId);
+      assertSameRecoveryFile(before, await assertRegularRecoveryFile(file, requestId), requestId);
+      const durable = await persist(snapshot);
+      await fs.rm(file);
+      return durable;
+    }, {method: 'recover-committed-timber-upgrade', failIfLocked: true});
+  }
+
   async recoverCommittedCreation({ roots, definitions, startedAt, session, persist } = {}) {
     return this.withExclusiveAccess(async () => {
       await assertQueueAndProcessingIdle(this, 'creation-recovery');
@@ -545,7 +594,8 @@ export class QueueRuntime {
     let observed, observedAt, nativeTiming, timingOutcome = 'outcome_unknown';
     try {
       const startedAt = Date.now();
-      while (Date.now() - startedAt < this.timeoutMs) {
+      let responseTimeoutMs = this.timeoutMs;
+      while (true) {
         await sweepInterruptedReadOnlyQueueArtifacts({
           cancellationDir: this.cancellationDir,
           processingDir: this.processingDir,
@@ -566,10 +616,17 @@ export class QueueRuntime {
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
         }
-        await sleep(this.pollIntervalMs);
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= responseTimeoutMs && responseTimeoutMs === this.timeoutMs) {
+          responseTimeoutMs = await claimedTimberConversionWait(request, processingPath, this.timeoutMs);
+        }
+        if (elapsed >= responseTimeoutMs) break;
+        await sleep(Math.min(this.pollIntervalMs, responseTimeoutMs - elapsed));
       }
 
-      throw new Error(`Timed out waiting for SketchUp plugin response after ${this.timeoutMs}ms. Open SketchUp and enable Alma SketchUp MCP Bridge.`);
+      const error = new Error(`Timed out waiting for SketchUp plugin response after ${responseTimeoutMs}ms. Open SketchUp and enable Alma SketchUp MCP Bridge.`);
+      error.queue_request = { request_id: id, method, observed_response: false };
+      throw error;
     } finally {
       recordQueueTiming(this.queueDir, summarizeQueueTiming({ method, requestId: id, started: timingStarted, published, publishedAt, observed, observedAt, nativeTiming, lockWaitMs, outcome: timingOutcome }));
       await fs.rm(requestPath, { force: true }).catch(() => {});
@@ -689,10 +746,8 @@ export class QueueRuntime {
 
   async removeStaleLock() {
     try {
-      const stats = await fs.stat(this.lockPath);
-      if (Date.now() - stats.mtimeMs > this.staleLockMs) {
-        await fs.rm(this.lockPath, { force: true });
-      }
+      const lock = await lockDiagnostics(this.lockPath, this.staleLockMs);
+      if (lock.stale) await fs.rm(this.lockPath, {force: true});
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -965,6 +1020,26 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// A running full-hall conversion must finish its commit and calculate its complete
+// revision. Keep listening to the original request only after the host claimed
+// its exact guarded bytes. Short client deadlines and unrelated calls stay bounded.
+export async function claimedTimberConversionWait(request, processingPath, timeoutMs) {
+  if (timeoutMs !== 600_000 || request.method !== 'build_model' || request.params?.snapshot_detail !== false
+    || !request.params?._session_guard?.document_id || !request.params?._session_guard?.model_revision) return timeoutMs;
+  try {
+    const {operations} = JSON.parse(request.params.code);
+    if (operations?.length !== 1) return timeoutMs;
+    const operation = operations[0];
+    if (operation.op !== 'native_procedure_attach' || operation.instance_policy !== 'single'
+      || !operation.procedure_type?.startsWith('alma.timber.') || !operation.timber_source?.rule_binding?.sha256) return timeoutMs;
+    const expected = JSON.stringify(request) + '\n';
+    const stat = await fs.lstat(processingPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== Buffer.byteLength(expected)) return timeoutMs;
+    if (await fs.readFile(processingPath, 'utf8') !== expected) return timeoutMs;
+    return 3_600_000;
+  } catch { return timeoutMs; }
+}
+
 function normalizeOrphanResponseExpectation({ requestId, expectedResultKind, expectedClientPid }) {
   if (typeof requestId !== 'string' || !QUEUE_REQUEST_ID_PATTERN.test(requestId)) {
     throw new AgentContractError('INVALID_ARGUMENT', 'request_id must be the complete canonical QueueRuntime request identifier.', {
@@ -1146,6 +1221,14 @@ async function directoryDiagnostics(dir, { includeFiles = false } = {}) {
   }
 }
 
+function queueLockOwnerAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) { return error.code === 'EPERM'; }
+}
+
 async function lockDiagnostics(lockPath, staleLockMs) {
   try {
     const [raw, stats] = await Promise.all([
@@ -1163,7 +1246,7 @@ async function lockDiagnostics(lockPath, staleLockMs) {
     const ageMs = Math.max(0, Date.now() - stats.mtimeMs);
     return {
       exists: true,
-      stale: ageMs > staleLockMs,
+      stale: ageMs > staleLockMs && !queueLockOwnerAlive(parsed?.pid),
       age_ms: ageMs,
       path: lockPath,
       owner: parsed

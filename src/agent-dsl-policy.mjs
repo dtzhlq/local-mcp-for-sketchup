@@ -62,7 +62,8 @@ export const AGENT_GATEWAY_ADDITIVE_CREATION_OPERATIONS = Object.freeze([
   'stairs',
   'railing',
   'component_instance',
-  'room'
+  'room',
+  'native_timber_bay'
 ]);
 
 const ADDITIVE_CREATION_SET = new Set(AGENT_GATEWAY_ADDITIVE_CREATION_OPERATIONS);
@@ -170,7 +171,7 @@ function blockedReason(operation) {
   if (!OPERATION_REGISTRY[operation]) return 'unregistered_operation';
   if (operation === 'reset') return 'model_reset';
   if (operation === 'component_definition') return 'existing_definition_may_be_replaced';
-  if (['material', 'tag', 'image_reference'].includes(operation)) return 'named_resource_may_be_updated';
+  if (['material', 'update_pbr_material', 'tag', 'image_reference'].includes(operation)) return 'named_resource_may_be_updated';
   if (['camera', 'scene', 'style', 'shadow', 'rendering_options'].includes(operation)) return 'global_model_state_change';
   if (operation === 'selection') return 'existing_target_selection';
   return 'existing_model_edit_or_unclassified_operation';
@@ -221,6 +222,7 @@ export function prepareTaskOwnedCreationDsl(code, { taskId, iteration = 0, exist
     if (operation.op === 'material') result.name = materials.get(operation.name);
     else if (operation.op === 'component_definition') {
       result.name = definitions.get(operation.name);
+      if(operation.native_timber_assembly || operation.native_yf_dian) result.native_timber_materials=Object.fromEntries(materials);
       result.operations = (operation.operations || []).map(rename);
       if (!operation.operations) { delete result.operations; }
     } else if (!SCOPED_CUTS.has(operation.op)) {

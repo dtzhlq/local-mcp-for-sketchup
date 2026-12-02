@@ -1,9 +1,11 @@
+import { isPlannedNativeTimberRootOperation } from './traditional-timber/native-root-upgrades.mjs';
 import { ModelGeometryService } from './model-geometry-service.mjs';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { queryLocalAssets } from './asset-catalog.mjs';
 import path from 'node:path';
+import { desktop2027Features, requireDesktop2027 } from './desktop-2027.mjs';
 import { getRuntimeCapabilities } from './capabilities.mjs';
 import { getDocs } from './docs.mjs';
 import { compileExpertScript } from './expert-compiler.mjs';
@@ -17,6 +19,7 @@ import { compareSnapshots } from './snapshot-diff.mjs';
 import { getWorkflowBundle } from './workflows.mjs';
 import { runModelIteration } from './iteration.mjs';
 import { expandDslCode } from './dsl-expansion.mjs';
+import { assertNativeProcedureRuntime, nativeProcedureOperations } from './native-procedures.mjs';
 import { buildLimitationsReport, formatLimitationsReportMarkdown } from './limitations-report.mjs';
 import { resolveTargets } from './target-resolution.mjs';
 import { analyzeSelectionGeometry } from './selection-geometry-interpreter.mjs';
@@ -34,6 +37,7 @@ import { SessionContractAuthority } from './session-contract.mjs';
 import { assertStructuralProbeResult, normalizeStructuralProbeOptions } from './model-adoption.mjs';
 
 const INTERNAL_EXECUTION_CONTEXT = Symbol('sketchup-mcp-internal-execution-context');
+const COMMITTED_ASSEMBLY_CATALOG_REFS = Symbol('committed assembly catalog references');
 
 export class SketchUpBridge {
   constructor(options = {}) {
@@ -112,6 +116,9 @@ export class SketchUpBridge {
   }
 
   async prepare_existing_model_edit(options = {}) {
+    if (options.operations?.some(op=>op?.timber_source && !isPlannedNativeTimberRootOperation(op))) {
+      throw new AgentContractError('OPERATION_NOT_ALLOWED','Use the source-bound timber_upgrade workflow for root conversions.');
+    }
     return prepareExistingModelEdit({ ...options, bridge: this });
   }
 
@@ -244,11 +251,15 @@ export class SketchUpBridge {
     });
   }
 
-  async build_model({ code, runtime = 'mock', timeoutMs, session_contract, sessionContract, snapshot_detail = true } = {}) {
+  async build_model({ code, runtime = 'mock', timeoutMs, session_contract, sessionContract, snapshot_detail = true } = {}, {reviewedTimberCommit = false} = {}) {
     if (runtime === 'queue' && !this.liveMutationAuthorization) {
-      return this.withLiveMutationAuthorization({ runtime, timeoutMs, session_contract, sessionContract, operation: 'build_model' }, (lockedBridge) => lockedBridge.build_model({ code, runtime, timeoutMs, snapshot_detail }));
+      return this.withLiveMutationAuthorization({ runtime, timeoutMs, session_contract, sessionContract, operation: 'build_model' }, (lockedBridge) => lockedBridge.build_model({ code, runtime, timeoutMs, snapshot_detail }, {reviewedTimberCommit}));
     }
     const prepared = this.prepareDslCode(code);
+    if (prepared.document.operations.some(op=>op.timber_source) &&
+        (this.executionContext?.source!=='agent_gateway' || this.executionContext?.intent!=='reviewed_existing_model_edit')) {
+      throw new AgentContractError('OPERATION_NOT_ALLOWED','Timber root conversions require a source-bound reviewed Gateway task.');
+    }
     if (typeof this.options.dslDispatchGuard === 'function') {
       await this.options.dslDispatchGuard(prepared.document, {
         operation: 'build_model',
@@ -257,12 +268,19 @@ export class SketchUpBridge {
       });
     }
     const selectedRuntime = this.selectRuntime(runtime, { timeoutMs });
-    const runtimeCapabilities = await this.resolveRuntimeCapabilities(selectedRuntime, runtime);
+    const desktopFeatures = desktop2027Features(prepared.document);
+    const runtimeCapabilities = await this.resolveRuntimeCapabilities(selectedRuntime, runtime, { force: desktopFeatures.length > 0 || prepared.document.operations.some(op=>op.op==='native_timber_bay') || nativeProcedureOperations(prepared.document).length > 0 });
+    requireDesktop2027(desktopFeatures, runtime, runtimeCapabilities);
+    assertNativeProcedureRuntime(prepared.document, runtime, runtimeCapabilities);
     if (prepared.document.creation_scope && (runtimeCapabilities.creation_scope?.version !== 'creation-scope.v1' || runtimeCapabilities.creation_scope?.atomic_absence_validation !== true)) {
       throw new AgentContractError('OPERATION_NOT_ALLOWED', 'The installed runtime does not support atomic scoped creation; update and restart the bridge.');
     }
     if(prepared.document.creation_scope?.definition_references && runtimeCapabilities.creation_scope?.immutable_definition_references!=='immutable-definition-references.v1') throw new AgentContractError('OPERATION_NOT_ALLOWED','The loaded plugin does not support revision-bound definition reuse.');
-    const snapshot = await selectedRuntime.buildModel(prepared.code, { snapshotDetail: snapshot_detail !== false });
+    const useCommitProjection = reviewedTimberCommit && snapshot_detail === false && runtime === 'queue' &&
+      this.executionContext?.source === 'agent_gateway' && this.executionContext.intent === 'reviewed_existing_model_edit' &&
+      runtimeCapabilities.native_procedures?.reviewed_commit_projection === 'reviewed-timber-commit.v1';
+    const snapshot = await selectedRuntime.buildModel(prepared.code, { snapshotDetail: snapshot_detail !== false,
+      ...(useCommitProjection ? {reviewedTimberCommit:true} : {}) });
     return {
       snapshot: this.attachRuntimeCapabilities(snapshot, runtimeCapabilities),
       ...(snapshot?.mutation_receipt ? { mutation_receipt: structuredClone(snapshot.mutation_receipt) } : {}),
@@ -432,10 +450,45 @@ export class SketchUpBridge {
     return selectedRuntime.listEntities({ includeHidden, kind, material, tag, name });
   }
 
-  async get_model_info({ runtime = 'mock', timeoutMs } = {}) {
+  async get_model_info({ runtime = 'mock', timeoutMs, desktop_2027 } = {}) {
+    if (desktop_2027 !== undefined && runtime !== 'queue') throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Desktop inspection requires a live SketchUp runtime.');
     const selectedRuntime = this.selectRuntime(runtime, { timeoutMs });
     if (typeof selectedRuntime.getModelInfo !== 'function') throw new Error(`Runtime ${runtime} does not support get_model_info`);
-    return selectedRuntime.getModelInfo();
+    return selectedRuntime.getModelInfo(desktop_2027 === undefined ? {} : { desktop_2027 });
+  }
+
+  async readCommittedAssembly(options) {
+    if (options.runtime !== 'queue' || options.assembly_projection !== true || options.read_only !== true
+      || options.recursive !== true || !options.recursive_roots?.length) {
+      throw new AgentContractError('INVALID_ARGUMENT', 'Committed assembly readback requires an explicit live read-only scope.');
+    }
+    const report = await this.adopt_open_model({ ...options, [COMMITTED_ASSEMBLY_CATALOG_REFS]: true });
+    const refs = report.assembly_catalog_refs;
+    if (refs === undefined) return report; // Earlier extensions send the full adoption.
+    if (refs?.version !== 1 || !report.snapshot || !report.model_info) {
+      throw new AgentContractError('MODEL_GRAPH_INTEGRITY_ERROR', 'Invalid committed assembly catalog reference header.');
+    }
+    for (const [location, allowed] of Object.entries({
+      report: ['component_definition_summaries', 'classification_schemas'],
+      model_info: ['component_definitions', 'component_definition_summaries', 'native_procedures', 'classification_schemas']
+    })) {
+      const owner = location === 'report' ? report : report.model_info;
+      const fields = refs[location];
+      if (!Array.isArray(fields) || fields.length > allowed.length) {
+        throw new AgentContractError('MODEL_GRAPH_INTEGRITY_ERROR', 'Invalid committed assembly catalog reference list.');
+      }
+      for (const key of fields) {
+        if (!allowed.includes(key) || Object.hasOwn(owner, key) || !Object.hasOwn(report.snapshot, key)) {
+          throw new AgentContractError('MODEL_GRAPH_INTEGRITY_ERROR', 'Invalid or conflicting committed assembly catalog reference.');
+        }
+        owner[key] = report.snapshot[key];
+      }
+      if (allowed.some(key => !Object.hasOwn(owner, key))) {
+        throw new AgentContractError('MODEL_GRAPH_INTEGRITY_ERROR', 'Committed assembly readback is missing a catalog.');
+      }
+    }
+    delete report.assembly_catalog_refs;
+    return report;
   }
 
   async adopt_open_model(options = {}) {
@@ -454,6 +507,9 @@ export class SketchUpBridge {
     } = options;
     const readOnlyValue = read_only === true || readOnly === true;
     const roots = options.recursive_roots;
+    if (options.include_selection_paths !== undefined && (options.include_selection_paths !== true || !readOnlyValue || runtime !== 'queue')) {
+      throw new Error('include_selection_paths requires native read-only adoption.');
+    }
     if (roots !== undefined && (!readOnlyValue || recursive !== true || !Array.isArray(roots) || !roots.length || roots.length > 32 || new Set(roots).size !== roots.length || roots.some(root => typeof root !== 'string' || !(runtime === 'mock' ? /^mock:(group|component_instance):[A-Za-z0-9_-]+$/ : /^pid:[1-9]\d*$/).test(root)))) throw new Error('recursive_roots requires distinct top-level pid paths, read_only and recursive=true');
     if (options.assembly_projection !== undefined && (options.assembly_projection !== true || !readOnlyValue || runtime !== 'queue')) throw new Error('assembly_projection requires native read-only adoption');
     const structuralProbe = normalizeStructuralProbeOptions(options);
@@ -467,6 +523,9 @@ export class SketchUpBridge {
       recursive_limit: recursive_limit ?? recursiveLimit,
       ...(roots ? { recursive_roots: roots } : {}),
       ...(options.assembly_projection ? { assembly_projection: true } : {}),
+      ...(options[COMMITTED_ASSEMBLY_CATALOG_REFS] === true ? { committed_assembly_catalog_refs: true } : {}),
+      ...(options.assembly_focus_paths ? { assembly_focus_paths:options.assembly_focus_paths } : {}),
+      ...(options.include_selection_paths ? { include_selection_paths: true } : {}),
       force,
       prefix,
       read_only: readOnlyValue

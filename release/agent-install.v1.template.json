@@ -3,7 +3,7 @@
   "status": "draft",
   "product": {
     "name": "Local MCP for SketchUp",
-    "version": "0.4.2",
+    "version": "0.5.0",
     "channel": "stable",
     "server_id": "local-mcp-for-sketchup",
     "license": "Apache-2.0",
@@ -23,11 +23,11 @@
   "source": {
     "canonical_repository": "https://github.com/example-owner/local-mcp-for-sketchup",
     "commit": "0000000000000000000000000000000000000000",
-    "tag": "v0.4.2",
+    "tag": "v0.5.0",
     "public_tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   "manifest_delivery": {
-    "immutable_url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.4.2/agent-install.v1.json",
+    "immutable_url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/agent-install.v1.json",
     "sha256_published_separately": true
   },
   "platforms": [
@@ -37,16 +37,45 @@
       "arch": "arm64",
       "sketchup_major": 2026,
       "service_bundle": {
-        "file_name": "local-mcp-for-sketchup-0.4.2-darwin-arm64.tar.gz",
-        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.4.2/local-mcp-for-sketchup-0.4.2-darwin-arm64.tar.gz",
+        "file_name": "local-mcp-for-sketchup-0.5.0-darwin-arm64.tar.gz",
+        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/local-mcp-for-sketchup-0.5.0-darwin-arm64.tar.gz",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
         "size_bytes": 1,
         "media_type": "application/gzip",
         "inventory_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       },
       "rbz": {
-        "file_name": "local-mcp-for-sketchup-0.4.2.rbz",
-        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.4.2/local-mcp-for-sketchup-0.4.2.rbz",
+        "file_name": "local-mcp-for-sketchup-0.5.0.rbz",
+        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/local-mcp-for-sketchup-0.5.0.rbz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1,
+        "media_type": "application/zip",
+        "sketchup_officially_signed": false,
+        "encrypted": false
+      },
+      "bundled_node": {
+        "version": "24.18.0",
+        "archive_url": "https://nodejs.org/dist/v24.18.0/node-v24.18.0-darwin-arm64.tar.gz",
+        "archive_sha256": "e1a97e14c99c803e96c7339403282ea05a499c32f8d83defe9ef5ec66f979ed1",
+        "license": "MIT"
+      }
+    },
+    {
+      "id": "darwin-arm64-sketchup-2027",
+      "os": "darwin",
+      "arch": "arm64",
+      "sketchup_major": 2027,
+      "service_bundle": {
+        "file_name": "local-mcp-for-sketchup-0.5.0-darwin-arm64.tar.gz",
+        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/local-mcp-for-sketchup-0.5.0-darwin-arm64.tar.gz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1,
+        "media_type": "application/gzip",
+        "inventory_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "rbz": {
+        "file_name": "local-mcp-for-sketchup-0.5.0.rbz",
+        "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/local-mcp-for-sketchup-0.5.0.rbz",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
         "size_bytes": 1,
         "media_type": "application/zip",
@@ -99,10 +128,10 @@
     "preserve_existing_configuration": true
   },
   "acceptance": {
-    "validation_policy": "workflow-v042-minimal.v1",
+    "validation_policy": "desktop-native.v1",
     "release_acceptance": false,
     "core_gate": {
-      "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.4.2/core-gate.json",
+      "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/core-gate.json",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "platforms": [
@@ -116,9 +145,23 @@
         "target_scope_verified": false,
         "signed_payload_verified": false,
         "evidence": {
-          "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.4.2/acceptance-darwin-arm64.json",
+          "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/acceptance-darwin-arm64-2026.json",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         }
+      },
+      {
+        "id": "darwin-arm64-sketchup-2027",
+        "signed_rbz_loaded": false,
+        "save_close_reopen_verified": false,
+        "offline_after_install_verified": false,
+        "native_create_edit_view_verified": false,
+        "target_scope_verified": false,
+        "signed_payload_verified": false,
+        "evidence": {
+          "url": "https://example.invalid/local-mcp-for-sketchup/releases/download/v0.5.0/acceptance-darwin-arm64-2027.json",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "live_sketchup_2027": false
       }
     ]
   }

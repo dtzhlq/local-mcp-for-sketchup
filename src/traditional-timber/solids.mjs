@@ -20,6 +20,16 @@ export function beamMesh(a,b,width,height){
 export function slabMesh(top,thickness){return ringsMesh([top.map(v=>plus(v,[0,0,-thickness])),top]);}
 export class YfBuilder{
  constructor(id,provenance){this.id=id;this.provenance=provenance;this.parts=[];this.keys=new Set();this.anchors={};}
+ memberDimensions(key, defaults) {
+   if (!this.nativeFields) return defaults;
+   const id=this.full(key), patch=this.memberEdits[id] || {};
+   for(const [name,value] of Object.entries(patch)) {
+     if(!Object.hasOwn(defaults,name)||!Number.isFinite(value)||value<=0) throw Error('Invalid YF member dimension '+id+'/'+name);
+   }
+   const effective={...defaults,...patch};
+   this.nativeFields[id]=effective;
+   return effective;
+ }
  full(key){return key==='root'?this.id:`${this.id}-${key}`;}
  leaf(key,primitive,parameters,role,material='Detail_Oak',rule=''){
   const id=this.full(key);if(this.keys.has(key))return {part_id:id};this.keys.add(key);
@@ -30,7 +40,10 @@ export class YfBuilder{
  }
  mesh(key,mesh,role,material,rule){return this.leaf(key,'mesh',{...mesh,construction:'bulk',smooth:mesh.smooth||'coplanar'},role,material,rule);}
  box(key,origin,size,role,material,rule){if(size.some(v=>!Number.isFinite(v)||v<=0))throw new Error(`Nonpositive section ${key}`);return this.leaf(key,'box',{origin,size},role,material,rule);}
- beam(key,start,end,width,height,role,material,rule){return this.mesh(key,beamMesh(start,end,width,height),role,material,rule);}
+ beam(key,start,end,width,height,role,material,rule){
+   const d=this.memberDimensions(key,{section_width_mm:width,section_height_mm:height});
+   return this.mesh(key,beamMesh(start,end,d.section_width_mm,d.section_height_mm),role,material,rule);
+ }
  pipe(key,start,end,radius,role,material,rule){return this.leaf(key,'pipe_between_points',{start,end,radius,segments:16,smooth:'all'},role,material,rule);}
  profile(key,outer,depth,role,rule){return this.leaf(key,'profile_extrude',{origin:[0,-depth/2,0],plane:'xz',outer,depth},role,'Detail_Oak',rule);}
  group(key,make,role=key){const id=this.full(key);if(!this.keys.has(key)){this.keys.add(key);const children=make();this.parts.push({id,name:id,type:'assembly',role,detail_level:'detailed',evidence_status:'needs_review',fallback_state:'structured_primitive',assembly:{children}});}return {part_id:id};}

@@ -39,12 +39,9 @@ assert.match(state, /def onOpenModel\(model\)\s+AlmaSketchupMCP\.record_opened_m
 assert.match(state, /def queue_active_model/);
 const queueActiveBody = methodBody(state, 'queue_active_model', 'reconcile_queue_active_model');
 const reconcileBody = methodBody(state, 'reconcile_queue_active_model', 'document_model_alive?');
-assert.match(queueActiveBody, /return request_model if document_model_alive\?\(request_model\)/);
+assert.match(queueActiveBody, /@queue_request_model_closed/);
 assert.match(queueActiveBody, /reconcile_queue_active_model/);
-assert.ok(
-  reconcileBody.indexOf('active = Sketchup.active_model') < reconcileBody.indexOf('observed = @observed_active_model'),
-  'current Sketchup.active_model must be authoritative over the observer hint'
-);
+assert.doesNotMatch(reconcileBody, /return observed/, 'absent focus must not route an operation to a background document');
 assert.match(reconcileBody, /record_activated_model\(active\) unless @observed_active_model\.equal\?\(active\)/);
 assert.match(state, /model\.get_attribute\(DOCUMENT_STATE_DICTIONARY, DOCUMENT_STATE_ATTRIBUTE\)/);
 assert.match(state, /model\.set_attribute\(DOCUMENT_STATE_DICTIONARY, DOCUMENT_STATE_ATTRIBUTE, encoded\)/);

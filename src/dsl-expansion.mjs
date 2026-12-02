@@ -1,5 +1,6 @@
 import {expandCadOperation} from './cad-kernel.mjs';
 import { expandProfileOperation } from './profile-geometry.mjs';
+import { nativeProcedureOperations } from './native-procedures.mjs';
 const DEFAULT_TEXTURE_ROOT = null;
 
 const MATERIAL_PRESETS = {
@@ -37,6 +38,7 @@ export function expandDslCode(code, options = {}) {
 }
 
 export function expandDslDocument(document, options = {}) {
+  nativeProcedureOperations(document);
   const operations = [];
   const context = {
     textureRoot: options.textureRoot ?? DEFAULT_TEXTURE_ROOT,

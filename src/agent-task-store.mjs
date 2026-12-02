@@ -8,6 +8,7 @@ import {
   fingerprintRequest,
   publicExecutionPolicy
 } from './agent-contract.mjs';
+import { reviewedTimberRootUpdate } from './native-procedures.mjs';
 import { defaultStateDir } from './paths.mjs';
 import { TaskMutationReceiptLedger } from './task-mutation-receipt-ledger.mjs';
 
@@ -156,6 +157,63 @@ export class AgentTaskStore {
       };
       await this.writeTask(next);
       return next;
+    });
+  }
+
+  // Older versions recorded the exact unknown queue request on both the failed
+  // task and its completed submit claim, without storing the claim's filename.
+  async findLateTimberUpdateClaim(task) {
+    const request = task.last_error?.details?.queue_request;
+    if (task.state !== 'failed' || task.intent !== 'reviewed_existing_model_edit'
+      || !reviewedTimberRootUpdate(task.private?.existing_edit_plan)
+      || task.last_error?.code !== 'MUTATION_EXECUTION_FAILED' || task.last_error.details?.outcome_unknown !== true
+      || !request?.request_id || request.method !== 'build_model' || request.observed_response !== false) return null;
+    let original = null;
+    for await (const entry of await fs.opendir(this.idempotencyDir)) {
+      if (!entry.isFile() || !/^[0-9a-f]{64}\.json$/.test(entry.name)) continue;
+      const filePath = path.join(this.idempotencyDir, entry.name);
+      const record = JSON.parse(await fs.readFile(filePath, 'utf8'));
+      if (record.task_id !== task.task_id || record.bound_task_id !== task.task_id
+        || record.status !== 'completed' || record.operation !== 'submit_agent_task_input'
+        || record.response?.error?.details?.queue_request?.request_id !== request.request_id) continue;
+      if (original) throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'Multiple submit claims refer to the same native edit.');
+      original = {filePath, record};
+    }
+    return original;
+  }
+
+  // Only the completed original submit claim can bind a late result. Write the
+  // signed ledger first so a crash between the two writes remains recoverable.
+  async recordLateTimberUpgrade({taskId, claim, requestId, binding, bridgeReceipt, finalizer}) {
+    return this.serialized(async () => {
+      const task = await this.getTask(taskId, {includePrivate: true});
+      const claimId = path.basename(claim.filePath, '.json');
+      const originalPath = this.idempotencyClaimPath(claimId);
+      const original = JSON.parse(await fs.readFile(originalPath, 'utf8'));
+      const request = task.last_error?.details?.queue_request;
+      const cached = original.response?.error?.details?.queue_request;
+      const plan = task.private?.existing_edit_plan;
+      if (task.intent !== 'reviewed_existing_model_edit' || task.state !== 'failed' || !(task.private.timber_upgrade || reviewedTimberRootUpdate(plan))
+        || task.last_error.code !== 'MUTATION_EXECUTION_FAILED' || task.last_error.details?.outcome_unknown !== true
+        || originalPath !== claim.filePath || original.task_id !== taskId || original.bound_task_id !== taskId
+        || original.status !== 'completed' || original.fingerprint !== claim.record.fingerprint
+        || original.operation !== 'submit_agent_task_input' || original.response?.task_state !== 'failed'
+        || !request || request.request_id !== requestId || request.method !== 'build_model' || request.observed_response !== false
+        || cached?.request_id !== requestId || cached.method !== request.method || cached.observed_response !== false
+        || plan?.plan_hash !== binding.plan_hash || plan.plan_id !== binding.plan_id || plan.model_key !== binding.model_key
+        || plan.model_revision !== binding.model_revision_before) {
+        throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The late native response does not match its failed reviewed edit and original idempotency claim.');
+      }
+      const now = new Date().toISOString();
+      const next = {...task, state: 'verifying', task_version: task.task_version + 1, updated_at: now, last_error: null,
+        history: [...task.history, {from: 'failed', to: 'verifying', at: now, reason: 'late_native_timber_commit_no_replay'}],
+        next_action: {action: 'resume_agent_task', task_id: taskId},
+        private: {...task.private, late_timber_claim_id: claimId}};
+      const receipt = await this.mutationReceiptLedger.record({task: next, claim: {filePath: originalPath, record: original},
+        binding, bridgeReceipt, finalizer});
+      next.private.mutation_finalization = {receipt_id: receipt.receipt_id, status: 'committed_pending_finalization', queue_request_id: requestId};
+      await this.writeTask(next);
+      return receipt;
     });
   }
 

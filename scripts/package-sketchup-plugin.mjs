@@ -19,6 +19,18 @@ export const PLUGIN_FILES = Object.freeze([
   { source: 'sketchup_plugin/alma_sketchup_mcp.rb', target: 'alma_sketchup_mcp.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/operation_registry.rb', target: 'alma_sketchup_mcp/operation_registry.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/native_asset_operations.rb', target: 'alma_sketchup_mcp/native_asset_operations.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/native_procedure_registry.rb', target: 'alma_sketchup_mcp/native_procedure_registry.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/native_procedure_controls.rb', target: 'alma_sketchup_mcp/native_procedure_controls.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/native_procedure_operations.rb', target: 'alma_sketchup_mcp/native_procedure_operations.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/yf_dian_graph.rb', target: 'alma_sketchup_mcp/yf_dian_graph.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/yf_dian_procedures.rb', target: 'alma_sketchup_mcp/yf_dian_procedures.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_procedures.rb', target: 'alma_sketchup_mcp/timber_procedures.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_generic_fields.rb', target: 'alma_sketchup_mcp/timber_generic_fields.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_root_upgrade.rb', target: 'alma_sketchup_mcp/timber_root_upgrade.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_generic_procedures.rb', target: 'alma_sketchup_mcp/timber_generic_procedures.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_linear_procedures.rb', target: 'alma_sketchup_mcp/timber_linear_procedures.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_rule_compiler.rb', target: 'alma_sketchup_mcp/timber_rule_compiler.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/timber_part_graph.rb', target: 'alma_sketchup_mcp/timber_part_graph.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/saved_model_lifecycle.rb', target: 'alma_sketchup_mcp/saved_model_lifecycle.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/document_state.rb', target: 'alma_sketchup_mcp/document_state.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/object_operations.rb', target: 'alma_sketchup_mcp/object_operations.rb' },
@@ -28,6 +40,8 @@ export const PLUGIN_FILES = Object.freeze([
   { source: 'sketchup_plugin/alma_sketchup_mcp/geometry_evidence.rb', target: 'alma_sketchup_mcp/geometry_evidence.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/geometry_regions.rb', target: 'alma_sketchup_mcp/geometry_regions.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/capture_detail_views.rb', target: 'alma_sketchup_mcp/capture_detail_views.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/desktop_2027.rb', target: 'alma_sketchup_mcp/desktop_2027.rb' },
+  { source: 'sketchup_plugin/alma_sketchup_mcp/exchange_options.rb', target: 'alma_sketchup_mcp/exchange_options.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/section_operations.rb', target: 'alma_sketchup_mcp/section_operations.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/appearance_operations.rb', target: 'alma_sketchup_mcp/appearance_operations.rb' },
   { source: 'sketchup_plugin/alma_sketchup_mcp/texture_mapping.rb', target: 'alma_sketchup_mcp/texture_mapping.rb' },
@@ -55,6 +69,7 @@ export function defaultSketchUpPluginDir({
   appData = process.env.APPDATA,
   sketchUpYear = 2026
 } = {}) {
+  if (!Number.isInteger(sketchUpYear) || sketchUpYear < 2024 || sketchUpYear > 2027) throw new Error('SketchUp year must be 2024–2027.');
   if (platform === 'darwin') {
     return path.join(homeDir, `Library/Application Support/SketchUp ${sketchUpYear}/SketchUp/Plugins`);
   }
@@ -1230,6 +1245,8 @@ function parseArgs(argv) {
       options.check = true;
       options.install = true;
       options.package = true;
+    } else if (arg === '--sketchup-year') {
+      options.sketchUpYear = Number(requiredArgValue(argv, ++index, '--sketchup-year'));
     } else if (arg === '--plugin-dir') {
       options.pluginDir = requiredArgValue(argv, ++index, '--plugin-dir');
       options.pluginDirExplicit = true;
@@ -1244,6 +1261,10 @@ function parseArgs(argv) {
     }
     else if (arg === '--help' || arg === '-h') return usage();
     else throw new Error(`Unknown argument: ${arg}`);
+  }
+  if (options.sketchUpYear !== undefined) {
+    if (options.pluginDirExplicit || options.allowedPluginRootExplicit) throw new Error('Choose a host year or explicit plugin roots.');
+    options.allowedPluginRoot = options.pluginDir = defaultSketchUpPluginDir({ sketchUpYear: options.sketchUpYear });
   }
   if (options.install && options.pluginDirExplicit && !options.allowedPluginRootExplicit
     && path.resolve(options.pluginDir) !== path.resolve(DEFAULT_PLUGIN_DIR)) {
@@ -1279,7 +1300,7 @@ function requiredArgValue(argv, index, optionName) {
 function usage() {
   process.stdout.write(`Usage:
   node scripts/package-sketchup-plugin.mjs --check
-  node scripts/package-sketchup-plugin.mjs --check --install
+  node scripts/package-sketchup-plugin.mjs --check --install [--sketchup-year 2026|2027]
   node scripts/package-sketchup-plugin.mjs --check --install --plugin-dir /exact/root --allowed-plugin-root /exact/root
   node scripts/package-sketchup-plugin.mjs --check --package
   node scripts/package-sketchup-plugin.mjs --check --package --output-dir out/previews/unique-run --artifact-label unique-run

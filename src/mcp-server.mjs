@@ -4,12 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SketchUpBridge } from './bridge.mjs';
 import { cleanupOwnedQueueArtifacts } from './queue-runtime.mjs';
+import { defaultStateDir } from './paths.mjs';
+import { registerTimberRuntime } from './traditional-timber/native-rule-runtime.mjs';
 
 export { TOOL_REGISTRY } from './tool-registry.mjs';
 
 import { McpProtocol } from './mcp-protocol.mjs';
 
 async function main() {
+  if (process.env.ALMA_SKETCHUP_HOST_YEAR === '2027') await registerTimberRuntime(defaultStateDir);
   const bridge = new SketchUpBridge();
   const protocol = new McpProtocol(bridge);
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

@@ -1,16 +1,22 @@
 # Local MCP for SketchUp
 
+**0.5.0 local candidate** · SketchUp 2027 Procedures, in-place PBR updates, scoped material packages and HDR scene recall. [Candidate scope, host evidence and local setup](docs/CANDIDATE_0.5.0.md). The published installation links below continue to refer to their own releases.
+
 **0.4.2 — 48 MCP tools.** This update adds reviewed array/alignment/mirror helpers, explicit bay insertion/removal, native joint-gap evidence and execution timing. Final macOS package checks, signature loading and bounded native modeling verification cover Apple Silicon Mac and SketchUp 2026; exact artifact evidence and release gates are recorded in [release acceptance](docs/RELEASE_ACCEPTANCE.md).
 
 An independent local MCP server for generating and editing SketchUp models through reviewed operations. Deterministic geometry, native measurement and execution recovery live in the MCP service and are available to any compatible model/client.
 
 [Changes](CHANGELOG.md) · [48 tools](docs/tool-registry.md) · [Modeling guide](docs/modeling-uplift/usage.md) · [NURBS and curved-edge fillets](docs/cad-surface-kernel/README.md) · [Candidate setup](docs/DEVELOPMENT_CANDIDATE.md)
 
+The development build supports the 2027 desktop modeling API and keeps the existing SketchUp 2026 requests and timber generators. The 2027 extension exposes built-in and registered Ruby Procedures, section hatching, project coordinates and entity collection operations. On macOS, the same open bay retained its nine-bar and six-bar windows when the Agent increased the column span to 4200 mm. The installation guide explains how to connect both years on one machine. [Desktop API coverage](docs/desktop-2027-modeling.md) · [Procedures and model measurements](docs/native-procedures-2027.md) · [Side-by-side setup](docs/INSTALL.md)
+
 ## Chinese timber modeling
 
 v0.4.0 adds a fixed Yingzao Fashi hall preset through the existing task Gateway, explicit historical-unit scale, source-bound parameters and scoped instance updates. The default light tiles retain visible laps; the optional surface mode omits transverse laps for a quieter distant view. See [rules](docs/traditional-timber/RULES.md), [MCP usage](docs/traditional-timber/USAGE.md) and [native acceptance](docs/traditional-timber/implementation-status.md).
 
 v0.4.1 introduced the general `traditional_assembly` compiler and independent-root scene workflow. See [usage and limits](docs/traditional-timber/ASSEMBLY.md), [small inputs](examples/traditional-assembly/README.md) and [0.4.1 acceptance](docs/RELEASE_ACCEPTANCE_0.4.1.md). The bounded A/B/C development acceptance and native saves are complete; D composition/gap checks are offline.
+
+The SketchUp 2027 development candidate also creates native Procedures for the eleven general timber families. A window can retain its local lattice count as a corridor bay changes width or moves after an insertion. The same source plan continues to work on older hosts. [Native timber controls, examples and supported topology](docs/traditional-timber/ASSEMBLY.md#sketchup-2027-原生装配与局部修改)
 
 ## What's new in 0.4.2
 
@@ -65,7 +71,7 @@ Agent 会发现最新正式版，固定该版本清单，校验服务包和签�
 
 ## Published platform packages
 
-The [0.4.2 release](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2) targets Apple Silicon Mac / SketchUp 2026 (48 tools). The matching Windows x64 / SketchUp 2026 installation preview is [v0.4.2-windows-preview.1](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2-windows-preview.1), using the same runtime baseline and final signed RBZ. Its manifest must bind the exact Windows archive and installed-server CI report. Official signing, installed macOS checks and bounded native evidence are documented in the [release record](docs/RELEASE_ACCEPTANCE.md); final manifests bind source and CI to the selected artifacts. Native Windows SketchUp acceptance remains pending. The stable installation entrypoint offers that preview explicitly when no stable Windows target matches. Intel Mac and other SketchUp versions have no matching package in these releases.
+The [0.4.2 release](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2) targets Apple Silicon Mac / SketchUp 2026 (48 tools). The matching Windows x64 / SketchUp 2026 installation preview is [v0.4.2-windows-preview.1](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2-windows-preview.1), using the same runtime baseline and final signed RBZ. Its manifest must bind the exact Windows archive and installed-server CI report. Official signing, installed macOS checks and bounded native evidence are documented in the [release record](docs/RELEASE_ACCEPTANCE.md); final manifests bind source and CI to the selected artifacts. Native Windows acceptance of the published preview remains pending. The December 1 development candidate passed the Windows 2026 core modeling and compatibility checks on SketchUp 26.2.243. The November 30 candidate also has a real-client record for Alma Desktop and GLM-5.4. [Windows candidate acceptance](docs/desktop-2027-modeling.md#windows-2026-日常-agent-验收) The stable installation entrypoint offers that preview explicitly when no stable Windows target matches. Intel Mac and other SketchUp versions have no matching package in these releases.
 
 ## Install and documentation
 

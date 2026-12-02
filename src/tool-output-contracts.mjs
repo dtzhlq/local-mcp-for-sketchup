@@ -7,7 +7,7 @@ const map={type:'object',additionalProperties:json};
 const point=arr(num);point.minItems=3;point.maxItems=3;
 const bbox=nullable(obj({min:point,max:point,size:point,center:point}));
 const warning=obj({code:str,type:str,severity:str,message:str,source:nullable(str)});
-const entity=obj({id:str,persistent_id:{type:['string','number']},name:nullable(str),entity_path:str,entity_type:str,kind:str,definition:nullable(str),visible:bool,locked:bool,faces:integer,edges:integer,vertices:integer,bounding_box:bbox,material:nullable(str),tag:nullable(str),attributes:nullable(map),transform:nullable(map),shared_definition:bool,allowed_operations:arr(str)});
+const entity=obj({id:str,persistent_id:{type:['string','number']},name:nullable(str),entity_path:str,entity_type:str,kind:nullable(str),definition:nullable(str),visible:bool,locked:bool,faces:integer,edges:integer,vertices:integer,bounding_box:bbox,material:nullable(str),tag:nullable(str),attributes:nullable(map),transform:nullable(map),shared_definition:bool,allowed_operations:arr(str)});
 const runtime=obj({name:str,version:str,plugin_version:str,capability_version:str,platform:str,operations:arr(json),compatibility:obj({ok:bool,issues:arr(json)})});
 const snapshot=obj({totals:obj({faces:integer,edges:integer,vertices:integer}),groups:arr(entity),instances:arr(entity),bounding_box:bbox,material_names:arr(str),component_definitions:arr(str),tags:arr(json),scenes:arr(json),warnings:arr(warning),runtime,geometry_edits:arr(obj({entity_path_before:str,entity_path_after:str,entities:{type:'object',additionalProperties:nullable(str)},created_entities:arr(str),edits:arr(json)}))});
 const document=obj({version:integer,units:str,operations:arr(obj({op:str},['op']))},['operations']);
@@ -34,7 +34,7 @@ const contracts={
  get_model_info:modelInfo,
  list_entities:obj({kind:str,runtime:str,entities:arr(entity)},['entities']),
  inspect_model:obj({kind:str,runtime:str,model_info:modelInfo,entities:arr(entity),selection:arr(entity),snapshot}),
- adopt_open_model:obj({kind:str,runtime:str,read_only:bool,model_revision:str,model_revision_complete:bool,model_revision_total_seen:integer,model_revision_indexed:integer,model_identity:map,recursive_index:arr(entity),recursive_truncated:bool,recursive_total_seen:integer,recursive_root_paths:arr(str),entities:arr(entity),snapshot,structural_groups:obj({version:str,entries:arr(entity),limit:integer,returned:integer,total_seen:integer,truncated:bool})}),
+ adopt_open_model:obj({kind:str,runtime:str,read_only:bool,model_revision:str,model_revision_complete:bool,model_revision_total_seen:integer,model_revision_indexed:integer,model_identity:map,recursive_index:nullable(arr(entity)),recursive_truncated:bool,recursive_total_seen:integer,recursive_root_paths:nullable(arr(str)),entities:arr(entity),snapshot,structural_groups:obj({version:str,entries:arr(entity),limit:integer,returned:integer,total_seen:integer,truncated:bool})}),
  resolve_model_targets:obj({kind:str,runtime:str,targets:arr(entity),matches:arr(entity),resolved:arr(json),unresolved:arr(json),warnings:arr(json),complete:bool}),
  get_selection:obj({kind:str,runtime:str,selection:arr(entity),count:integer}),
  set_selection:obj({kind:str,runtime:str,selection:arr(entity),count:integer,mode:str,mutation_receipt:receipt}),
