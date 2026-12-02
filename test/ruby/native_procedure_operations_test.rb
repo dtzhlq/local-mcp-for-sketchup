@@ -657,9 +657,9 @@ class NativeProcedureOperationsTest < Minitest::Test
       raise 'legacy definition incorrectly marked procedural' unless bridge.native_procedure_snapshot(definition).nil?
       instance = LegacyInstance.new(definition)
       model = LegacyModel.new(instance)
-      before = bridge.model_revision_merkle_graph(model, 'classification_schemas' => [])
+      before = bridge.model_revision_merkle_graph(model, { 'classification_schemas' => [] })
       bridge.apply_operation(model, 'op' => 'rename', 'id' => 'legacy', 'new_name' => 'after')
-      after = bridge.model_revision_merkle_graph(model, 'classification_schemas' => [])
+      after = bridge.model_revision_merkle_graph(model, { 'classification_schemas' => [] })
       raise 'legacy rename failed' unless instance.name == 'after'
       raise 'legacy revision unavailable' unless before['complete'] && after['complete'] && before['root_digest'] != after['root_digest']
       errors = %w[native_procedure_attach native_procedure_update native_procedure_recompute].map do |name|
