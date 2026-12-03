@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.5.0 — local candidate
+## 0.5.0 — 2026-12-03
 
 - Support SketchUp 2027 desktop features and editable native Procedures, including Copy Along. Keep the existing 2026 routes and host-year capability checks.
 - Update one existing textured material in place with local PBR maps, preserving references, scale and UV. Apply a staged package to a single isolated instance through the reviewed appearance task.
 - Match a design photograph with a licensed HDRI and bind its environment and native photoreal style to a review scene. The service includes local material preparation and an optional HDRI example.
-- [Candidate scope and per-host verification](docs/CANDIDATE_0.5.0.md).
+- [Signed release and platform downloads](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0).
+- [Development scope and per-host verification](docs/CANDIDATE_0.5.0.md).
 
 ## 0.4.2 — 2026-10-16
 

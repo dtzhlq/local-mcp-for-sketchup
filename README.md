@@ -1,8 +1,8 @@
 # Local MCP for SketchUp
 
-**0.5.0 local candidate** · SketchUp 2027 Procedures, in-place PBR updates, scoped material packages and HDR scene recall. [Candidate scope, host evidence and local setup](docs/CANDIDATE_0.5.0.md). The published installation links below continue to refer to their own releases.
+**[0.5.0](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0)** supports SketchUp 2027 native Procedures, in-place PBR material upgrades, isolated component material changes and scene-bound HDR lighting. [Install with your Agent](INSTALL_FOR_AGENTS.md) · [Modeling and appearance tests](docs/CANDIDATE_0.5.0.md).
 
-**0.4.2 — 48 MCP tools.** This update adds reviewed array/alignment/mirror helpers, explicit bay insertion/removal, native joint-gap evidence and execution timing. Final macOS package checks, signature loading and bounded native modeling verification cover Apple Silicon Mac and SketchUp 2026; exact artifact evidence and release gates are recorded in [release acceptance](docs/RELEASE_ACCEPTANCE.md).
+Earlier releases added array, alignment and mirror tools, bay insertion and removal, and native joint-gap measurements. [0.4.2 acceptance](docs/RELEASE_ACCEPTANCE.md).
 
 An independent local MCP server for generating and editing SketchUp models through reviewed operations. Deterministic geometry, native measurement and execution recovery live in the MCP service and are available to any compatible model/client.
 
@@ -54,7 +54,7 @@ A GLM investigation identified an MCP creation-QA scope issue and missing read-o
 
 ## 让 Agent 帮你安装或升级
 
-**0.4.2 包含 48 个工具、官方签名插件与配套服务包。下面的自动安装入口按平台读取已发布且完成验收的清单；旧版安装包不会自动获得新版能力。**
+**把下面这句话发给 Agent，即可安装或升级 0.5.0。Apple Silicon Mac 支持 SketchUp 2026 和 2027，Windows x64 的 SketchUp 2026 提供独立安装预览。**
 
 把这句话发给 Agent；后续正式更新无需更换口令：
 
@@ -71,7 +71,7 @@ Agent 会发现最新正式版，固定该版本清单，校验服务包和签�
 
 ## Published platform packages
 
-The [0.4.2 release](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2) targets Apple Silicon Mac / SketchUp 2026 (48 tools). The matching Windows x64 / SketchUp 2026 installation preview is [v0.4.2-windows-preview.1](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.4.2-windows-preview.1), using the same runtime baseline and final signed RBZ. Its manifest must bind the exact Windows archive and installed-server CI report. Official signing, installed macOS checks and bounded native evidence are documented in the [release record](docs/RELEASE_ACCEPTANCE.md); final manifests bind source and CI to the selected artifacts. Native Windows acceptance of the published preview remains pending. The December 1 development candidate passed the Windows 2026 core modeling and compatibility checks on SketchUp 26.2.243. The November 30 candidate also has a real-client record for Alma Desktop and GLM-5.4. [Windows candidate acceptance](docs/desktop-2027-modeling.md#windows-2026-日常-agent-验收) The stable installation entrypoint offers that preview explicitly when no stable Windows target matches. Intel Mac and other SketchUp versions have no matching package in these releases.
+Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.0 extension and bundled service were verified on 26.2.242 and 27.0.267. Windows x64 with SketchUp 2026 has a separate [v0.5.0-windows-preview.1 installation preview](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0-windows-preview.1). Windows 2027 native acceptance is pending.
 
 ## Install and documentation
 
@@ -81,7 +81,7 @@ The [0.4.2 release](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/ta
 - Single-image reconstruction: [image structure](docs/IMAGE_STRUCTURE.md). These are approximate reconstructions with explicit scale/hidden-geometry assumptions, not single-photo measured replicas.
 - Third-party components and local distribution boundaries: [notices](THIRD_PARTY_NOTICES.md).
 
-Use the current [installation](docs/INSTALL.md) and [release acceptance](docs/RELEASE_ACCEPTANCE.md) records for 0.4.2. Historical 0.4.1, 0.4.0, 0.3.0 and 0.2.0 assets and evidence remain available on their original Releases. Extension Warehouse publication was declined; no listing or official endorsement is claimed. Existing ALMA environment variables and Ruby namespaces remain intentional.
+Use the [installation guide](docs/INSTALL.md) and [0.5.0 signed-package acceptance](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/download/v0.5.0/RELEASE_ACCEPTANCE.md). Earlier acceptance records remain available with each release.
 
 ## 设计原则
 
