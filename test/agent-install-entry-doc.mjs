@@ -12,11 +12,13 @@ assert.ok(entry.includes('https://api.github.com/repos/dtzhlq/local-mcp-for-sket
 assert.ok(entry.includes('draft=false') && entry.includes('prerelease=false'));
 assert.ok(entry.includes('releases?per_page=30'));
 assert.ok(entry.includes('windows-install.v1.json'));
-// A source candidate can advance while the public installation example still points to the last release.
-const publishedExampleVersion = '0.4.2';
+// The published example follows the stable release independently of later source development.
+const publishedExampleVersion = '0.5.0';
 assert.ok(entry.includes(`**v${publishedExampleVersion}**`));
-assert.ok(entry.includes(`**${PRODUCT_VERSION} local candidate**`));
-assert.ok(!entry.includes(`releases/download/v${PRODUCT_VERSION}/`));
+assert.ok(entry.includes(`releases/download/v${publishedExampleVersion}/agent-install.v1.json`));
+if (PRODUCT_VERSION === publishedExampleVersion) {
+  assert.ok(!entry.includes(`**${PRODUCT_VERSION} local candidate**`));
+}
 assert.ok(entry.includes(`${TOOL_NAMES.length} tools`));
 for (const document of [entry, readme, install]) {
   assert.ok(document.includes(`v${publishedExampleVersion}-windows-preview.1`));
