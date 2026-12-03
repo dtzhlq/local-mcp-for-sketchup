@@ -9,7 +9,7 @@ import { BOOLEAN_OPERATIONS_SHA256, MODEL_REVISION_SOURCE_SHA256 } from './runti
 
 export const DSL_VERSION = 1;
 export const CAPABILITY_MANIFEST_VERSION = '2026-09-modeling-uplift-alpha.1';
-export const RUNTIME_CAPABILITY_VERSION = '0.4.2-workflows.1';
+export const RUNTIME_CAPABILITY_VERSION = '0.5.0-desktop.1';
 export const OCCURRENCE_CONTRACT_VERSION = 'canonical-occurrence-path.v1';
 export const QUEUE_MODEL_REVISION_STRATEGY = 'definition-merkle.v2';
 export const QUEUE_MODEL_REVISION_UNIQUE_ENTITY_LIMIT = 1_000_000;
@@ -33,6 +33,29 @@ const nestedObjectTarget = ['entity_path', 'entityPath', 'target_path', 'targetP
 const commonPlacement = [...objectIdentity, 'material', 'transform.translate', 'transform.rotateZ', 'texture_transform'];
 
 const OPERATION_REGISTRY_ENTRIES = [
+  { op:'native_timber_bay', description:'Create one native 2027 timber bay with two shared procedural lattice windows, supports and a roof.',
+    schema:{required:['op','id','name'],optional:['origin','parameters']},runtime_support:{mock:SUPPORT_STATUS.unsupported,queue:SUPPORT_STATUS.partial},
+    stability:STABILITY.experimental,notes:'Allocates fresh resources only. Requires the registered lattice_window and window_bay families.' },
+  ...['native_procedure_attach', 'native_procedure_update', 'native_procedure_recompute', 'native_procedure_detach', 'native_procedure_edit_controls'].map(op => ({
+    op, description: 'Create or edit a native SketchUp 2027 procedural component while retaining its editable inputs.',
+    schema: { required: ['op', 'instance_policy', ...(op === 'native_procedure_attach' ? ['procedure_type'] : []), ...(['native_procedure_attach','native_procedure_update'].includes(op) ? ['parameters'] : []), ...(op === 'native_procedure_detach' ? ['retain'] : []), ...(op === 'native_procedure_edit_controls' ? ['controls'] : [])], optional: ['target_id', 'entity_path', ...(op === 'native_procedure_update' ? ['procedure_type'] : [])] },
+    runtime_support: { mock: SUPPORT_STATUS.unsupported, queue: SUPPORT_STATUS.partial },
+    stability: STABILITY.experimental,
+    notes: 'Requires live native-procedures.v1 API capability. Exactly one target_id or canonical entity_path; explicit single/all instance policy. Distance is positive; gap may be zero for measurable sources. Not additive creation or a generic script interface.'
+  })),
+  ...[
+    ['hatch_define', ['name','path'], ['properties'], 'Create a hatch from a .skh file.'],
+    ['hatch_update', ['name','properties'], [], 'Edit hatch color, UV scale, rotation, texture or PAT file.'],
+    ['hatch_assign', ['target','pattern'], [], 'Assign a named hatch (null clears it) to a material, entity or default section style.'],
+    ['hatch_remove', ['name'], [], 'Remove a named hatch from the model library.'],
+    ['crs_set', ['location'], [], 'Update the projected CRS, including its TGL ID. This does not geolocate a model.'],
+    ['crs_clear', [], [], 'Clear only the projected CRS.'],
+    ['entities_copy', ['source_refs','destination'], ['translate_mm','matrix'], 'Copy same-parent drawing elements into a target collection, in its local coordinates.']
+  ].map(([op, required, optional, description]) => ({
+    op, description, schema: { required: ['op', ...required], optional },
+    runtime_support: { mock: SUPPORT_STATUS.unsupported, queue: SUPPORT_STATUS.partial }, stability: STABILITY.experimental,
+    notes: 'SketchUp 2027+ desktop. Use get_model_info.desktop_2027 to inspect native readback and capabilities.'
+  })),
   {op:'cad_shape',description:'Exact CAD recipe with rational NURBS surfaces, solids, Boolean operations and curved-edge fillets; bounded local kernel emits editable SketchUp mesh.',schema:{required:['op','name','recipe'],optional:['id','material','transform','tolerance','angular_tolerance','max_vertices','max_faces']},runtime_support:{mock:SUPPORT_STATUS.supported,queue:SUPPORT_STATUS.supported},stability:STABILITY.experimental,component_definition:true,notes:'Recipe retained; not arbitrary mesh-to-NURBS recovery. Kernel failures do not mutate the model.'},
   ...[['sweep_profile',['name','profile','path']],['loft_profiles_v2',['name','profiles']]].map(([op,required])=>({op,description:'Bounded general profile geometry, expanded once into the shared mesh representation.',schema:{required:['op',...required],optional:['id','material','transform','caps','max_vertices','sample_budget','seam_indices','initial_up','scale_stations','twist_stations']},runtime_support:{mock:SUPPORT_STATUS.supported,queue:SUPPORT_STATUS.supported},stability:STABILITY.experimental,component_definition:true,notes:'Single simple ring; no holes or branching. Self-intersection and compute budgets fail closed.'})),
   {op:'edit_geometry',description:'Reviewed revision-bound local topology batch in one instance context.',schema:{required:['op','entity_path','snapshot_revision','edits'],optional:['instance_policy','edit_scope','context_path']},runtime_support:{mock:SUPPORT_STATUS.partial,queue:SUPPORT_STATUS.supported},stability:STABILITY.experimental},
@@ -75,6 +98,14 @@ const OPERATION_REGISTRY_ENTRIES = [
     stability: STABILITY.stable,
     component_definition: true,
     notes: 'Mock records material fields; queue applies supported SketchUp material/PBR fields and warns on missing texture files.'
+  },
+  {
+    op: 'update_pbr_material',
+    description: 'Apply prepared PBR maps to one existing textured material by exact name.',
+    schema: { required: ['op', 'name', 'pbr'], optional: ['texture'] },
+    runtime_support: { mock: SUPPORT_STATUS.unsupported, queue: SUPPORT_STATUS.partial },
+    stability: STABILITY.experimental,
+    notes: 'Expert build only. SketchUp 2025+ PBR API required. Prototype accepts normal and roughness maps. Optional base texture keeps both existing real-world dimensions.'
   },
   {
     op: 'tag',

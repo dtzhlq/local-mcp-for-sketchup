@@ -17,6 +17,7 @@ async function fileEvidence(file, expected, role, assetRoot) {
   if (assetRoot && !within(assetRoot, real)) fail(`${role} escaped the catalog asset directory`);
   const stat = await fs.stat(real);
   if (!stat.isFile()) fail(`${role} is not a file`);
+  if (role.startsWith('staged_pbr_') && (real !== file || stat.size > 32 * 1024 * 1024)) fail(`${role} changed its staged path or size`);
   const digest = sha(await fs.readFile(real));
   if (expected && digest !== expected) fail(`${role} source hash mismatch`);
   return { path: real, sha256: digest, size_bytes: stat.size, role };
@@ -193,6 +194,10 @@ export async function buildNativeAppearancePlan({ catalogRecord, materialMap = {
 export async function assertAppearanceAssetsUnchanged(plan) {
   const { appearance_plan_hash, ...unsigned } = plan;
   if (appearance_plan_hash !== sha256Canonical(unsigned)) fail('Appearance plan content was modified');
+  if (plan.input?.pbr_package) {
+    const manifest = await fs.lstat(plan.catalog_path);
+    if (!manifest.isFile() || manifest.size > 8192 || await fs.realpath(plan.catalog_path) !== plan.catalog_path) fail('Staged PBR manifest changed its path or size');
+  }
   const catalog = await fs.readFile(plan.catalog_path);
   if (sha(catalog) !== plan.catalog_sha256) fail('Appearance catalog changed after preview');
   const checks = await Promise.allSettled(plan.asset_manifest.map(item => fileEvidence(item.path, item.sha256, item.role)));

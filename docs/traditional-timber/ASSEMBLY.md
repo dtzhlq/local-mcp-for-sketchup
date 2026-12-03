@@ -58,6 +58,49 @@
 
 普通预算为 50000 面 / 120000 边 / 90000 顶点，并沿用 100 操作及 200 叶实例门槛。预估按展开计算；实际资源按当前完整原生修订统计，包括模型内已存储的旧定义。组合超限时减少细节或规模。`surface` 为连续瓦垄，`light`/`detailed` 仍受同一预算。
 
+## SketchUp 2027 原生装配与局部修改
+
+开发候选版本通过日常 `create_model` 创建 `traditional_assembly`。在 `discover` 的 `native_procedures` 主题中，可以查看宿主已注册的族。支持当前计划所需族的 SketchUp 2027 会创建原生根定义 `alma.timber.assembly`。其他宿主沿用同一计划的常规组件建模流程。原生 Procedure 在 SketchUp 进程内调用已安装的本地固定规则编译器，退出 MCP 服务后仍可在实体信息面板调整参数。
+
+| 原始构件族 | 可调整的内容示例 |
+| --- | --- |
+| `frame_grid`、`path_frame` | 柱高、柱径、梁檩截面。柱位由平面布局确定。 |
+| `beam_purlin` | 梁檩起点、终点、宽、高。 |
+| `roof_unit`、`eave_unit` | 屋面举高、出檐、椽截面与椽距。共用椽构造的屋面和檐部一起更新。 |
+| `bracket_or_seat` | 柱头承托的宽、深、高。指定 `segment_id`、从 0 开始的 `station_index` 和 `side`（1 或 −1）可单独编辑一根柱上的承托。省略定位时，原规则在整排柱上生成承托。历史铺作采用固定殿堂的专门族。 |
+| `enclosure_opening`、`joinery_panel` | 墙厚、洞口尺寸、窗框宽、棂数或门扇开启角度。与跨绑定的门窗跟随净宽。 |
+| `rail_seat`、`site_piece` | 栏杆或坐凳的高度和深度，庭院构件的尺寸。 |
+| `explicit_geometry` | 使用已有规则支持的几何描述编辑自定义构件。 |
+
+macOS SketchUp 27.0.267 的两跨直廊以 3000 + 3000 毫米起步，两坡椽列各为一个 24 份的 Copy Along，直屋脊使用 Follow Me。调宽第一跨到 4200 毫米后，两列均重算为 28 份；阵列和扫掠的实际顶点与原几何规则双向比对，容差为 0.05 毫米。屋面总宽从 6900 增至 8100 毫米。在前端插入 2000 毫米一跨后，三跨顺次为 2000、4200、3000 毫米，屋面总宽 10100 毫米，窗仍有九根实棂。删除有窗的一跨时，预览列出 `window-B` 并保留全部几何。改为删除新增的空跨后，三处支承表面间距均实测为 0 毫米，窗仍为九棂。
+
+**手动改单窗。** 选中整组直廊，右键选择「编辑中式装配构件」，再选创建输入中赋给窗的 ID，例如 `window-B`。在实体信息里把「窗棂数」从 6 改为 9。这个入口会在需要时把所选根和窗设为唯一，并定位保留的原始控制件。以后第一跨加宽或前方插跨时，窗随所属跨移动，继续使用 9 棂。
+
+**经 Agent 修改指定构件。** 下面是 `reviewed_existing_model_edit` 的 `inputs` 示例。将 `pid:123` 换成当前文档实际根路径，将 `window-B` 换成创建输入的构件 ID。每一项局部修改都会写入对应控制件。用同一参数名给出新的值可以调整或恢复该字段。
+
+```json
+{
+  "runtime": "queue",
+  "save_model": false,
+  "targets": [{"entity_path": "pid:123"}],
+  "operations": [{
+    "op": "native_procedure_update",
+    "entity_path": "pid:123",
+    "instance_policy": "single",
+    "procedure_type": "alma.timber.assembly",
+    "parameters": {"member_overrides": "{\"window-B\":{\"bars\":9}}"}
+  }]
+}
+```
+
+**调整跨宽。** 两跨直廊的初始跨宽均为 3000 mm。将第一跨改为 4200 mm 时，使用下文的 `modify_design_parameters`，传入 `changes: {"bay_lengths_mm":[4200,3000]}`。新生成的审阅任务绑定原创建来源、当前文档修订和选定根。执行后可分别量取相邻柱中心距离、屋面总长，并数出原窗的 9 根竖棂。
+
+**插跨和删跨。** 在上述直廊最前方插入 2000 mm 的跨，传入 `structure_change: {"operation":"insert_bay","segment_id":"run","bay_index":0,"length_mm":2000}`。预览在 `migrations` 中列出构件 ID 及其旧、新跨索引。原本属于第二跨的窗将从索引 1 迁至 2。删除仍绑定该窗的跨时，预览列出受影响的构件并停止。删除新插入的空跨时，窗移回原跨。预览逐项列出占用该跨的门窗、将失去支点的单柱承托、当前局部参数及关联的连接。整排承托则报告哪一对柱头会消失，以及其余承托继承的参数。
+
+要删除有依附构件的一跨，可在同一 `structure_change` 中加上逐构件的 `member_actions`。例如 `{"window-B":{"action":"relocate","to_bay_index":0},"bracket-C":{"action":"relocate","to_station_index":1}}` 会保留窗和承托的局部改动，并把它们安放在删跨后的第 0 跨和第 1 个站点。明确指定 `{"action":"remove"}` 则一并移除该构件，预览列出其关联连接。迁移到已有同类构件占用的位置会返回冲突的两个 ID。多段转折路径仍需专门的连接迁移。
+
+单纯改变构件放置时，其手工控制造型可继续随所属跨移动。若同时改变构件尺寸且手工造型已偏离原始几何，Procedure 会指出受影响的构件，供设计者决定怎样调整。
+
 ## 参数依据与修改
 
 `assembly.parameter_sources` 对每个参数记录 `documented`、`derived`、`selected` 或 `simplified`；本版默认构件尺寸为 [项目工程选择](../../data/traditional-timber/contemporary-chinese-v1.json)。照片和关系参考不产生绝对尺寸。`documented` 必须提供非空 `source_refs`；材份输入另声明 `unit: "fen"` 和明确 `fen_mm`，几何转换为 mm，角度与无量纲值保持各自单位。
@@ -142,3 +185,17 @@ CLI/MCP 启动环境可使用 `ALMA_SKETCHUP_DEVELOPMENT_MODEL_AUTO_APPROVAL=1`�
 提交后收尾失败继续同一任务和可信回执；结果未知先只读核对。没有可信回执时不自动重写，不自动删除队列锁。源码更新不等于当前已安装服务更新：先连接并检查实际 `assembly-merkle.v2` / 原子创建能力，再运行新入口。
 
 若已有相机朝向组件的存储矩阵与当前视角不一致，新的截图前检查返回 `detail_capture_camera_facing_source_unsettled`；先处理当前视角/修订差异，再重新审阅或核验，不能以截图后的快照静默替换保护基线。此保护的源码/Ruby 夹具结果与当前已安装插件状态分别记录在开发记录中。
+
+
+### 直廊椽列和直屋脊
+
+SketchUp 2027 新建单段直廊时，两坡的等距椽各有一个 Copy Along，可在原生参数面板查看份数。每个模板保留从脊至檐的分段断面和檐部折点。直屋脊用原截面和中心线生成 Follow Me。两者保留所在椽列、屋脊的构件 ID 和原有连接路径。改跨后，生成器按固定木构规则核对每个椽位与脊端的顶点。手动改过的阵列或扫掠控制与新尺寸冲突时，修改会停在预览或生成校验，保留现有造型。转角和攒尖屋面继续使用原屋面求解；旧模型转换保留原始控制几何。
+
+
+## 十一类原生构件的轻量验收
+
+一跨直廊、共享该定义的第二个实例以及一座单跨柱网在一个样件中覆盖十一族。每族修改一个参数，读取当前模型的实际顶点、面与放置。测量包括柱径、柱高、屋脊标高、椽位、梁宽、柱头承托厚度、墙洞净宽、窗棂根数、坐面标高、踏步高，以及自定义网格的四个三角面。另一个四面体保持原形，其连接点与梁端中心重合。共享副本用于逐族复核未选实例。
+
+macOS 27.0.267 已完成这十一族的同模型验收。直廊柱径由 180 改至 250 毫米，独立柱网的柱高由 2300 改至 2550 毫米，窗棂由 5 根改为 8 根，墙洞净宽由 1150 改至 1420 毫米。另一个共享实例的几何摘要与修改前相同。各族前后读数见 `output/desktop-2027-live/candidate-generic-ea01058578ef-macos-2027-qa/families-qa/verified.json`。
+
+在仓库根目录，运行 `node scripts/traditional-timber/qa-native-families.mjs --offline` 可核对上述尺寸、构件与原生成器的输出。宿主验收使用专属空白模型，按桌面验收方式准备 `ready.json`、`startup.json` 和队列，设置 `SKETCHUP_QA_AUTHORIZATION_REF` 后运行 `node scripts/traditional-timber/qa-native-families.mjs "$fixture"`。验收记录写入 `$fixture/families-qa/verified.json`。调度器在本场验收后退出该 SketchUp 进程，再启动下一个场景。[桌面验收准备](../../scripts/qa-host/README.md)

@@ -8,8 +8,9 @@ import { modelIdentityForAdoption, modelKeyForIdentity } from '../src/model-iden
 import { freezeDetailSpecification } from '../src/detail-quality.mjs';
 import { compileModelAccessibilityTask } from '../src/model-accessibility-tasks.mjs';
 import { captureDefinitionParameterSource, rebindDefinitionParameterSource } from '../src/model-accessibility-parameter-edit.mjs';
-import { discoverParameterSources, indexSavedParameterSource, indexCapturedParameterSource, parameterSourceDocumentBinding } from '../src/model-accessibility-parameter-discovery.mjs';
-import { deliverModelAccessibilityTask, readVerifiedModelAccessibilitySavedReceipt, savedParameterBindingForSource } from '../src/model-accessibility-delivery.mjs';
+import { parameterSourcesForSelectedRoots, discoverParameterSources, indexSavedParameterSource, indexCapturedParameterSource, parameterSourceDocumentBinding } from '../src/model-accessibility-parameter-discovery.mjs';
+import { deliverModelAccessibilityTask, readVerifiedModelAccessibilitySavedReceipt, savedParameterBindingForSource, skpHeaderVersion } from '../src/model-accessibility-delivery.mjs';
+import { assertSavedTimberUpgradeSource } from '../src/traditional-timber/native-upgrade.mjs';
 import { referenceTask } from '../src/traditional-timber/examples.mjs';
 import { compileTraditionalScenePlan } from '../src/traditional-timber/scene-plan.mjs';
 import { resumeSavedDefinitionParameterSource } from '../src/model-accessibility-parameter-reopen.mjs';
@@ -75,11 +76,14 @@ try {
       tasks.set(id, { ...tasks.get(id), ...structuredClone(patch) }); return structuredClone(tasks.get(id));
     },
     registerArtifact: async () => ({ id: 'fixture-artifact' }) };
-  let current = { ...connection, model_revision_complete: true }, saves = 0;
+  const token = value=>Buffer.concat([Buffer.from([0xff,0xfe,0xff,value.length]),Buffer.from(value,'utf16le')]);
+  const legacyHeader=Buffer.concat([token('SketchUp Model'),token('{26.2.242}'),Buffer.from('fixture')]);
+  assert.equal(skpHeaderVersion(legacyHeader),'26.2.242');assert.equal(skpHeaderVersion(legacyHeader.subarray(0,40)),null);
+  let current = { ...connection, model_revision_complete: true, sketchup_version:'26.2.242',model_geometry_digest:revision }, saves = 0;
   const bridge = { sessionContractAuthority: { verify: async () => {} }, create_queue_handshake: async () => ({ session_contract: connection }),
     withAgentGatewayExecution: async (_, callback) => callback({ withLiveMutationAuthorization: async (_, callback) => callback({
       selectRuntime: () => ({ getSessionState: async () => current }), save_model: async ({ path: target }) => {
-        saves++; await fs.writeFile(target, 'fixture bytes: not a native SKP');
+        saves++; await fs.writeFile(target, legacyHeader);
         current = { ...current, model_identity: { ...current.model_identity, source_path: target } }; return { file_path: target };
       }
     }) }) };
@@ -93,11 +97,38 @@ try {
   assert.equal(savedParameterBindingForSource(receipt, verifyId), null, 'aggregate verification is not a child parameter baseline');
   assert.throws(() => savedParameterBindingForSource(structuredClone(receipt), firstId), error => error.code === 'ARTIFACT_INTEGRITY_ERROR');
   const reopened = { ...adoption, model_identity: current.model_identity };
+  const fileIndex = path.join(store.rootDir,'parameter-source-index-v1','file_'+sha256Canonical(path.resolve(receipt.file_path)).slice(7));
+  await fs.rename(fileIndex,fileIndex+'.fixture-hidden');
+  const oldSource = (await parameterSourcesForSelectedRoots(store,reopened,['pid:1'])).get('pid:1');
+  assert.equal(oldSource.length,1,'an unchanged managed delivery remains addressable without any saved-file index');
+  assert.equal(oldSource[0].receipt.delivery_task_id,deliveryId);
+  assert.equal(oldSource[0].record.creation_task_id,firstId);
+  const foreign = {...reopened,model_identity:{...reopened.model_identity,source_path:path.join(directory,'other','model.skp')}};
+  assert.equal((await parameterSourcesForSelectedRoots(store,foreign,['pid:1'])).get('pid:1').length,0);
+  await fs.rename(fileIndex+'.fixture-hidden',fileIndex);
   const gateway = { taskStore: store, bridge: { adopt_open_model: async () => reopened } };
   let discovery = await discoverParameterSources({ gateway, runtime: 'queue' });
   assert.deepEqual(discovery.saved_source_continuations.map(item => item.creation_task_id).sort(), [firstId, secondId].sort());
   assert.equal((await discoverParameterSources({ gateway, runtime: 'queue', query: 'second' })).saved_source_continuations.length, 1);
   const first = tasks.get(firstId), newModelKey = modelKeyForIdentity(modelIdentityForAdoption(reopened)), currentGraph = buildModelGraph(reopened);
+  const nextRevision='sha256:'+'d'.repeat(64);
+  const opened27={...reopened,model_modified:false,model_revision:nextRevision,model_geometry_digest:revision,saved_file_guid:current.model_identity.model_guid};
+  const verify27=(patch={},major=27,source=receipt)=>{
+    const a={...opened27,...patch};
+    return assertSavedTimberUpgradeSource({record:first.private.creation.parameter_source,receipt:source,graph:buildModelGraph(a),modelKey:newModelKey,adoption:a,targetMajor:major});
+  };
+  assert.equal(receipt.saved_file_format,'26.2.242');assert.equal(receipt.saved_by_sketchup,'26.2.242');assert.equal(receipt.saved_geometry_digest,revision);
+  verify27({pre_desktop_revision:receipt.post_save_revision}); // equivalent full native checksum
+  verify27(); // verified saved native GUID and matching whole-document geometry
+  for(const patch of [{model_modified:true},{model_modified:null},{saved_file_guid:'different'},
+    {model_identity:{...opened27.model_identity,model_guid:'different'}},{model_geometry_digest:nextRevision},
+    {model_identity:{...opened27.model_identity,source_path:path.join(directory,'other.skp')}}])
+    assert.throws(()=>verify27(patch));
+  assert.throws(()=>verify27({},26));
+  assert.throws(()=>verify27({},27,structuredClone(receipt)),{code:'ARTIFACT_INTEGRITY_ERROR'});
+  const manual=structuredClone(opened27.recursive_index);
+  manual[0].geometry_summary.subtree_digest=nextRevision;
+  assert.throws(()=>verify27({recursive_index:manual}),{code:'MODEL_REVISION_MISMATCH'});
   const rebound = rebindDefinitionParameterSource({ sourceRecord: first.private.creation.parameter_source, currentModelGraph: currentGraph, modelKey: newModelKey, savedReceipt: receipt });
   first.private.creation.parameter_source = rebound;
   first.private.creation.parameter_source_document_binding = parameterSourceDocumentBinding(reopened);
@@ -162,6 +193,36 @@ try {
     adoption: changedSelected, modelGraph: buildModelGraph(changedSelected) }), error => error.code === 'MODEL_REVISION_MISMATCH');
   const receiptPath = path.join(directory, 'model-deliveries-v1', deliveryId, 'saved-receipt.json');
   const rawReceipt = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+  // This isolated historical writer predates the independent geometry field.
+  // The same immutable bytes and native file GUID identify the original rule
+  // state only with matching verified topology and persisted root bounds.
+  const intentPath=path.join(path.dirname(receiptPath),'save-intent.json');
+  const originalIntent=JSON.parse(await fs.readFile(intentPath,'utf8'));
+  const legacyPayload=raw=>{
+    const {integrity_hmac,saved_by_sketchup,saved_geometry_digest,scene_parameter_bindings,...body}=raw;
+    const {creation_task_id,source_record_hash,model_key,runtime,parameter_revision}=scene_parameter_bindings[0];
+    return {...body,parameter_binding:{creation_task_id,source_record_hash,model_key,runtime,parameter_revision}};
+  };
+  const legacyIntent=legacyPayload(originalIntent);
+  const legacyReceipt={...legacyPayload(rawReceipt),save_intent_hash:sha256Canonical(legacyIntent)};
+  const signedFile=async(file,body)=>fs.writeFile(file,JSON.stringify({...body,integrity_hmac:await sign(body)}));
+  await signedFile(intentPath,legacyIntent);await signedFile(receiptPath,legacyReceipt);
+  const historical=await readVerifiedModelAccessibilitySavedReceipt({taskStore:store,deliveryTaskId:deliveryId});
+  const counts={model_revision_total_seen:60,model_revision_unique_entities:33,model_revision_reachable_definitions:2};
+  const baseline={...counts,model_revision:revision,model_revision_complete:true,instances:rows.map(row=>({
+    id:row.reference,persistent_id:row.persistent_id,definition:row.entity_definition_name,bounding_box:row.bounding_box}))};
+  const originalSource=originalChildren[0].private.creation.parameter_source;
+  const historicalCheck=(patch={},witness=baseline)=>{
+    const a={...opened27,...counts,recursive_index:manual,...patch};
+    return assertSavedTimberUpgradeSource({record:originalSource,receipt:historical,graph:buildModelGraph(a),modelKey:newModelKey,
+      adoption:a,targetMajor:27,historicalSnapshot:witness});
+  };
+  historicalCheck();
+  for (const patch of [{model_modified:true},{saved_file_guid:'different'},{model_revision_unique_entities:32}])
+    assert.throws(()=>historicalCheck(patch),{code:'MODEL_REVISION_MISMATCH'});
+  assert.throws(()=>historicalCheck({},null),{code:'MODEL_REVISION_MISMATCH'});
+  assert.throws(()=>historicalCheck({},{...baseline,instances:[{...baseline.instances[0],bounding_box:{min:[1,2,3]}}]}),{code:'MODEL_REVISION_MISMATCH'});
+  await fs.writeFile(intentPath,JSON.stringify(originalIntent));
   const { integrity_hmac, ...tampered } = rawReceipt; tampered.scene_parameter_bindings[1].source_record_hash = 'sha256:' + 'd'.repeat(64);
   await fs.writeFile(receiptPath, JSON.stringify({ ...tampered, integrity_hmac: await sign(tampered) }));
   await assert.rejects(readVerifiedModelAccessibilitySavedReceipt({ taskStore: store, deliveryTaskId: deliveryId }), error => error.code === 'ARTIFACT_INTEGRITY_ERROR');

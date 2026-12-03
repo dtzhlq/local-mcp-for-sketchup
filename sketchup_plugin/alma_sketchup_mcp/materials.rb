@@ -48,6 +48,70 @@ module AlmaSketchupMCP
     [spec, update_existing]
   end
 
+  def update_pbr_material(model, operation)
+    name = non_empty_string(operation['name'], 'update_pbr_material.name')
+    material = model.materials[name]
+    raise "Material does not exist: #{name}" unless material && material.name == name
+    raise 'In-place PBR updates require native PBR material support' unless supports_pbr_materials?
+    raise "Material has no base texture: #{name}" unless material.texture
+    raise 'Unknown update_pbr_material field' unless (operation.keys - %w[op name texture pbr]).empty?
+
+    pbr = operation['pbr']
+    unless pbr.is_a?(Hash) && (pbr.keys - %w[textures roughness_factor normal_scale]).empty?
+      raise 'update_pbr_material.pbr accepts textures, roughness_factor and normal_scale'
+    end
+    textures = pbr['textures']
+    unless textures.is_a?(Hash) && !textures.empty? && (textures.keys - %w[roughness normal]).empty?
+      raise 'update_pbr_material.pbr.textures requires a roughness or normal map'
+    end
+    settings = {}
+    { 'roughness_factor' => 'roughness', 'normal_scale' => 'normal' }.each do |key, channel|
+      next unless pbr.key?(key)
+      value = pbr[key]
+      raise "#{key} requires a #{channel} map and a finite number" unless textures.key?(channel) && value.is_a?(Numeric) && value.finite?
+      settings[key] = value
+    end
+    settings['normal_style'] = 'opengl' if textures.key?('normal')
+
+    paths = textures.to_h do |channel, value|
+      [channel, required_material_texture_path(value, "#{name}.pbr.textures.#{channel}")]
+    end
+    base_path = required_material_texture_path(operation['texture'], "#{name}.texture") if operation.key?('texture')
+    replace_pbr_base_texture(material, base_path) if base_path
+    apply_pbr_textures(material, paths, name, strict: true)
+    apply_pbr_settings(material, settings, name)
+    unless material.workflow == Sketchup::Material::WORKFLOW_PBR_METALLIC_ROUGHNESS
+      raise "#{name}.workflow native readback mismatch"
+    end
+    material
+  rescue StandardError => error
+    raise QueueOperationError.new(error.message, { 'phase' => 'precommit_execution', 'commit_state' => 'not_committed' })
+  end
+
+  def replace_pbr_base_texture(material, path)
+    width, height = material.texture.width, material.texture.height
+    alpha = material.alpha
+    previous_tint = material.color if material.materialType == Sketchup::Material::MATERIAL_COLORIZED_TEXTURED
+    material.texture = [path, width, height]
+    texture = material.texture
+    assert_material_texture!(texture, path)
+    unless (texture.width.to_f - width.to_f).abs < 1e-6 && (texture.height.to_f - height.to_f).abs < 1e-6
+      raise 'Base texture dimensions changed during the update'
+    end
+    material.color = previous_tint if previous_tint
+    material.alpha = alpha if material.alpha != alpha
+  end
+
+  def required_material_texture_path(value, field_name)
+    resolve_texture_path(non_empty_string(value, field_name), field_name, required: true)
+  end
+
+  def assert_material_texture!(texture, path)
+    unless texture && texture.valid? && File.basename(texture.filename) == File.basename(path)
+      raise "SketchUp did not read back texture #{File.basename(path)}"
+    end
+  end
+
   def apply_material_spec(material, spec)
     name = spec['name']
     apply_base_texture(material, spec['texture'], "#{name}.texture") if spec.key?('texture')
@@ -85,7 +149,7 @@ module AlmaSketchupMCP
     end
   end
 
-  def resolve_texture_path(value, field_name)
+  def resolve_texture_path(value, field_name, required: false)
     path = value.to_s.strip
     raise "#{field_name} must be a non-empty texture path" if path.empty?
     windows_drive = path.match?(/\A[a-z]:[\\\/]/i)
@@ -93,6 +157,7 @@ module AlmaSketchupMCP
 
     expanded = File.expand_path(path)
     return expanded if File.file?(expanded)
+    raise "#{field_name} texture file not found: #{path}" if required
 
     add_warning('material.missing_texture', 'warn', "#{field_name} texture file not found: #{path}; skipped.", field_name)
     nil
@@ -177,7 +242,7 @@ module AlmaSketchupMCP
     }, "#{name}.pbr.normal_style")
   end
 
-  def apply_pbr_textures(material, textures, name)
+  def apply_pbr_textures(material, textures, name, strict: false)
     {
       'metallic' => :metallic_texture=,
       'roughness' => :roughness_texture=,
@@ -187,8 +252,10 @@ module AlmaSketchupMCP
     }.each do |key, setter|
       next unless textures.key?(key)
 
-      path = resolve_texture_path(texture_path_value(textures[key]), "#{name}.pbr.textures.#{key}")
+      path = strict ? textures[key] : resolve_texture_path(texture_path_value(textures[key]), "#{name}.pbr.textures.#{key}")
       unless material.respond_to?(setter)
+        raise "#{name}.pbr.textures.#{key} has no supported native setter" if strict
+
         add_warning('material.pbr_channel_unsupported', 'warn', "#{name}.pbr.textures.#{key} has no supported native setter; not applied.", name)
         next
       end
@@ -199,7 +266,13 @@ module AlmaSketchupMCP
       material.roughness_enabled = true if key == 'roughness' && material.respond_to?(:roughness_enabled=)
       material.normal_enabled = true if key == 'normal' && material.respond_to?(:normal_enabled=)
       material.ao_enabled = true if key == 'ao' && material.respond_to?(:ao_enabled=)
+      if strict
+        assert_material_texture!(material.public_send("#{key}_texture"), path)
+        raise "SketchUp did not enable #{key}" unless material.public_send("#{key}_enabled?")
+      end
     rescue StandardError => error
+      raise if strict
+
       add_warning('material.missing_texture', 'warn', "#{name}.pbr.textures.#{key} could not be applied: #{error.message}", name)
     end
   end

@@ -115,16 +115,20 @@ function mergeTileSkins(meshes){
  return {vertices,faces,cad_faces,smooth:'cad'};
 }
 
-export function roofSurfaceLayout(u,l,{subsidiary=false}={}){
+export function roofSurfaceLayout(u,l,{subsidiary=false,parameters={}}={}){
   const C=u.chi,f=subsidiary?u.subsidiary_fen:u.fen,rafter=9.5*f,board=.08*C;
   const prefix=subsidiary?'subsidiary':'main',minimum=l.supports[0].distance;
-  const spacing=(subsidiary?YF_RULES.rules.rafter.subsidiary_spacing_chi:YF_RULES.rules.rafter.spacing_chi)*C;
+  const rafterRules=YF_RULES.rules.rafter;
+  const spacingChi=subsidiary
+    ? parameters.subsidiary_rafter_spacing_chi ?? rafterRules.subsidiary_spacing_chi
+    : parameters.rafter_spacing_chi ?? rafterRules.spacing_chi;
+  const spacing=spacingChi*C, wingLift=(parameters.wing_lift_fen ?? 9.5)*f;
   const overhang=(subsidiary?3.75:4.25)*C,fly=.6*overhang,outer=l.ey+overhang+fly;
   const last=l.supports.at(-1),previous=l.supports.at(-2),slope=(last.z-previous.z)/(last.distance-previous.distance);
   const surface=(x,d,cornerOverride)=>{
     if(d<=l.ey)return l.roofZ(x,d);
     const t=(d-l.ey)/(overhang+fly),corner=cornerOverride??clamp((Math.abs(x)-(l.ex-9*C))/(9*C+overhang+fly),0,1);
-    return last.z+slope*(d-l.ey)+l.riseAt(x)+rafter*corner*t*t;
+    return last.z+slope*(d-l.ey)+l.riseAt(x)+wingLift*corner*t*t;
   };
   const localPoint=(x,d,end=false)=>{
     const ext=end?d:l.ridgeHalf+d,corner=clamp((Math.abs(x)-(ext-9*C))/(9*C),0,1);
@@ -135,7 +139,7 @@ export function roofSurfaceLayout(u,l,{subsidiary=false}={}){
 }
 
 export function buildRoof(b,p,u,l,{subsidiary=false}={}){
-  const {C,f,rafter,board,prefix,minimum,spacing,overhang,fly,outer,localPoint}=roofSurfaceLayout(u,l,{subsidiary});
+  const {C,f,rafter,board,prefix,minimum,spacing,overhang,fly,outer,localPoint}=roofSurfaceLayout(u,l,{subsidiary,parameters:p});
   const c=[];
   const faces=[
     {key:'north',point:(x,d)=>localPoint(x,d),extent:d=>l.ridgeHalf+d,limit:x=>Math.max(0,Math.abs(x)-l.ridgeHalf),breaks:l.tops.map(t=>t.x)},
@@ -188,8 +192,9 @@ export function buildRoof(b,p,u,l,{subsidiary=false}={}){
     // Course exposure is .6 of each tile's length, not one common row count
     // for both 1.6-chi pan tiles and 1.4-chi covers.
     const point=(x,d)=>plus(face.point(x,d),[0,0,rafter+board+.10*C]);
+    const pitch=p.tile_pitch_chi*C;
     for(const type of ['pan','cover']){
-      const length=(type==='pan'?1.6:1.4)*C,width=(type==='pan'?1:.65)*C,pitch=.95*C;
+      const length=(type==='pan'?1.6:1.4)*C,width=(type==='pan'?1:.65)*C;
       if(p.tile_detail==='surface'){
         const ex=face.extent(outer),offset=type==='cover'?pitch/2:0,skins=[];
         const first=Math.ceil((-ex-width/2-offset)/pitch),last=Math.floor((ex+width/2-offset)/pitch);
@@ -245,9 +250,9 @@ export function buildRoof(b,p,u,l,{subsidiary=false}={}){
     }
     // Plain terminal disks close the first cover-tile course. Decorative relief
     // is intentionally omitted; their row/grid is identical to the cover tiles.
-    const n=Math.floor(2*extent/(.95*C));
+    const n=Math.floor(2*extent/pitch);
     for(let j=0;j<=n;j++){
-      const x=(j-n/2)*.95*C+.95*C/2;
+      const x=(j-n/2)*p.tile_pitch_chi*C+pitch/2;
       if(Math.abs(x)+.325*C>extent)continue;
       const front=plus(face.point(x,outer),[0,0,rafter+board+.26*C]);
       const rear=plus(face.point(x,outer-.06*C),[0,0,rafter+board+.26*C]);

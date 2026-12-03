@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export async function mergeAgentConfigFile({
   configPath,
@@ -15,6 +16,45 @@ export async function mergeAgentConfigFile({
   await fs.mkdir(path.dirname(resolvedPath), { recursive: true, mode: 0o700 });
   await assertNoSymlinkPath(path.dirname(resolvedPath));
 
+  // Create our claim before looking for other installers. Two overlapping
+  // claims cannot both observe an empty directory and commit the same snapshot.
+  const directory = path.dirname(resolvedPath);
+  const prefix = `.${path.basename(resolvedPath)}.local-mcp-claim-`;
+  const claim = `${prefix}${process.pid}-${randomUUID()}`;
+  const claimPath = path.join(directory, claim);
+  const deadline = Date.now() + 5000;
+  do {
+    await fs.writeFile(claimPath, '', { flag: 'wx', mode: 0o600 });
+    try {
+      const entries = await fs.readdir(directory);
+      let busy = false;
+      for (const name of entries.filter(name => name.startsWith(prefix) && name !== claim)) {
+        const owner = /^([1-9]\d*)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(name.slice(prefix.length));
+        if (!owner) continue;
+        const pid = Number(owner[1]);
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if (error.code === 'ESRCH') {
+            // Every claim name is unique, including across process restarts.
+            await fs.rm(path.join(directory, name), { force: true });
+            continue;
+          }
+          if (error.code !== 'EPERM') throw error;
+        }
+        busy = true;
+        break;
+      }
+      if (!busy) return await mergeConfigSnapshot(resolvedPath, merge, now);
+    } finally {
+      await fs.rm(claimPath, { force: true });
+    }
+    await delay(15 + Math.floor(Math.random() * 25));
+  } while (Date.now() < deadline);
+  throw codedError('AGENT_CONFIG_CHANGED_DURING_INSTALL', 'Another installer is updating this client configuration. Retry after it finishes.');
+}
+
+async function mergeConfigSnapshot(resolvedPath, merge, now) {
   const before = await snapshotConfig(resolvedPath);
   const merged = merge(before.text);
   if (!merged?.changed) {
@@ -27,7 +67,7 @@ export async function mergeAgentConfigFile({
   }
 
   const backupPath = before.exists
-    ? `${resolvedPath}.local-mcp-backup-${formatTimestamp(now())}`
+    ? `${resolvedPath}.local-mcp-backup-${formatTimestamp(now())}-${randomUUID()}`
     : null;
   if (backupPath) {
     await fs.copyFile(resolvedPath, backupPath, fs.constants.COPYFILE_EXCL);
@@ -54,11 +94,15 @@ export async function mergeAgentConfigFile({
     }
     await fs.rename(temporaryPath, resolvedPath);
     temporaryCreated = false;
-    const directoryHandle = await fs.open(path.dirname(resolvedPath), fs.constants.O_RDONLY);
-    try {
-      await directoryHandle.sync();
-    } finally {
-      await directoryHandle.close();
+    // Windows cannot open a directory for fsync through Node. The file was
+    // flushed before rename on every platform.
+    if (process.platform !== 'win32') {
+      const directoryHandle = await fs.open(path.dirname(resolvedPath), fs.constants.O_RDONLY);
+      try {
+        await directoryHandle.sync();
+      } finally {
+        await directoryHandle.close();
+      }
     }
   } catch (error) {
     if (temporaryCreated) await fs.rm(temporaryPath, { force: true }).catch(() => {});

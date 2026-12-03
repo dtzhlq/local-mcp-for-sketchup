@@ -23,6 +23,7 @@ import { adoptMockModel } from './model-adoption.mjs';
 import { validateCreationScopeAgainstModel } from './agent-dsl-policy.mjs';
 import { environmentDefine, environmentUpdate, environmentActivate, styleLoad, styleActivate } from './environment-operations.mjs';
 import { sectionPlane, sectionPlaneActivate } from './section-operations.mjs';
+import { assertNativeProcedureRuntime } from './native-procedures.mjs';
 
 const DEFAULT_OPERATION_LIMIT = 2000;
 const DEFAULT_LOCK_TIMEOUT_MS = 30000;
@@ -59,11 +60,18 @@ export class MockRuntime {
   async buildModel(code) {
     return this.withSessionLock(async () => {
       const document = parseDsl(code);
+      assertNativeProcedureRuntime(document, 'mock');
       let model = await this.readModel();
       validateCreationScopeAgainstModel(document, model);
 
       for (const operation of document.operations) {
         switch (operation.op) {
+        case 'native_procedure_attach':
+        case 'native_procedure_update':
+        case 'native_procedure_edit_controls':
+        case 'native_procedure_detach':
+        case 'native_procedure_recompute':
+          throw new Error('Native procedures are unsupported in mock; a live SketchUp 2027+ runtime is required.');
         case 'environment_define': environmentDefine(model, operation); break;
         case 'environment_update': environmentUpdate(model, operation); break;
         case 'environment_activate': environmentActivate(model, operation); break;
@@ -80,6 +88,8 @@ export class MockRuntime {
         case 'material':
           ensureMaterial(model, operation);
           break;
+        case 'update_pbr_material':
+          throw new Error('In-place PBR material updates require a live SketchUp runtime.');
         case 'tag':
           addTag(model, operation);
           break;

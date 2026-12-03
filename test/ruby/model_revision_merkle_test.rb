@@ -191,6 +191,10 @@ tests += 1; check!(first['recursive_indexed'] == 201_000, 'complete coverage mus
 tests += 1; check!(first['unique_entities'] == 1_200, 'shared definition entities must be fingerprinted once')
 tests += 1; check!(first['reachable_definitions'] == 2, 'reachable definitions must be counted once')
 tests += 1; check!(first['model_revision'] == second['model_revision'], 'unchanged graph must produce a deterministic revision')
+tests += 1; check!(first.values_at('model_revision','geometry_digest') == [
+  'sha256:38bcd737ec6db8c27e84d0ee88d88d22103c56be967777eea9c3f18dbcf892fc',
+  'sha256:c85c8e67e8fb6083426de7082db405aa01e30b918f35f19516a7db08dd7a4c06'
+], 'definition-merkle.v2 must reproduce the earlier signed field representation')
 
 reopened_definition_a = FakeRevisionDefinition.new(name: 'Reopened', persistent_id: 40, entities: [])
 reopened_definition_b = FakeRevisionDefinition.new(name: 'Reopened', persistent_id: 40, entities: [])
@@ -387,6 +391,88 @@ cycle_model = FakeRevisionModel.new([Sketchup::ComponentInstance.new(persistent_
 cycle = AlmaSketchupMCP.model_revision_merkle_graph(cycle_model, empty_snapshot)
 tests += 1; check!(cycle['complete'] == false, 'recursive definition cycles must fail closed')
 tests += 1; check!(cycle['blockers'].include?('recursive_definition_cycle'), 'cycle blocker must be stable and machine-readable')
+
+# Keep the legacy model cases above free of 2027 methods. The same revision
+# entry point must cover each native desktop resource when the host exposes it.
+class Sketchup::SectionPlane
+  attr_accessor :persistent_id, :hatch_pattern
+end
+
+RevisionHatch = Struct.new(:name, :fill_color, :uv_scale, :rotation_angle,
+                           :fill_pattern_file_name, :fill_texture_file_name,
+                           :fill_texture_image, :pattern_bytes) do
+  def save_fill_pattern_to_file(path)
+    raise IOError, 'embedded pattern unreadable' unless pattern_bytes
+
+    File.binwrite(path, pattern_bytes)
+  end
+end
+color = Struct.new(:red, :green, :blue, :alpha).new(10, 20, 30, 255)
+image = Struct.new(:width, :height, :bits_per_pixel, :data).new(1, 1, 24, 'abc')
+wood = RevisionHatch.new('Wood', color, [1.0, 1.0], 0.0, 'source.pat', 'source.png', image, '*wood')
+stone = RevisionHatch.new('Stone', color.dup, [1.0, 1.0], 0.0, '', '', nil, nil)
+section = Sketchup::SectionPlane.new
+section.persistent_id = 50_000
+inner = FakeRevisionDefinition.new(name: 'Nested section', persistent_id: 50_001, entities: [section])
+group = Sketchup::Group.new(persistent_id: 50_002, definition: inner)
+instance = Sketchup::ComponentInstance.new(persistent_id: 50_003, definition: inner)
+[group, instance].each do |entity|
+  entity.singleton_class.class_eval do
+    attr_accessor :hatch_pattern
+    public :hatch_pattern, :hatch_pattern=
+  end
+end
+material = Struct.new(:name, :hatch_pattern).new('Timber')
+default_style = Struct.new(:hatch_pattern).new(stone.dup)
+# The default style is a detached HatchPatternData without a library name.
+default_style.hatch_pattern.singleton_class.undef_method(:name)
+crs_fields = (AlmaSketchupMCP::CRS_TEXT_FIELDS + AlmaSketchupMCP::CRS_NUMERIC_FIELDS).map(&:to_sym)
+crs = Struct.new(*crs_fields, :map_unit, :x_axis).new
+crs.name = 'EPSG:27700'
+crs.map_unit = Struct.new(:name, :conversion).new('metre', 1)
+crs.x_axis = Struct.new(:x, :y).new(1.0, 0.0)
+desktop = Struct.new(:entities, :hatch_patterns, :rendering_options, :materials, :crs_location, :georeferenced?)
+                .new([group, instance], [wood, stone], default_style, [material], crs, false)
+report = -> { AlmaSketchupMCP.session_model_revision_report(desktop, empty_snapshot) }
+before = report.call
+check!(before['complete'], 'native resources must be completely covered')
+desktop.hatch_patterns.reverse!
+tests += 1; check!(before == report.call, 'resource enumeration order must not affect revision')
+[
+  [wood, :pattern_bytes, '*wood2'], [image, :data, 'xyz'], [wood, :uv_scale, [2, 3]],
+  [wood, :rotation_angle, 45.0], [wood.fill_color, :alpha, 100],
+  [stone, :name, 'Unused stone'], [default_style.hatch_pattern, :rotation_angle, 90.0],
+  [material, :hatch_pattern, wood], [group, :hatch_pattern, wood],
+  [instance, :hatch_pattern, stone], [section, :hatch_pattern, wood],
+  [crs, :northings, 100.25], [crs.map_unit, :conversion, 0.3048], [crs.x_axis, :y, 0.6],
+  [desktop, :crs_location, nil]
+].each do |object, field, changed_value|
+  previous = object.public_send(field)
+  object.public_send("#{field}=", changed_value)
+  changed_report = report.call
+  check!(changed_report['complete'] && changed_report['model_revision'] != before['model_revision'],
+         "#{object.class} #{field} edit must change the complete revision")
+  object.public_send("#{field}=", previous)
+  tests += 1; check!(before == report.call, "restoring #{field} must restore the revision")
+end
+wood.pattern_bytes = nil
+unreadable = report.call
+tests += 1; check!(!unreadable['complete'] && unreadable['blockers'].include?('desktop_2027_resources_unavailable'),
+                   'an unreadable embedded pattern must block guarded writes')
+
+# Same stored graph exposed through the 2026 and 2027 desktop surfaces.
+before_api = FakeRevisionModel.new(reopened_a.entities)
+after_api = FakeRevisionModel.new(reopened_a.entities)
+def after_api.crs_location; nil; end
+def after_api.georeferenced?; false; end
+def AlmaSketchupMCP.desktop_crs_data(_location); nil; end unless AlmaSketchupMCP.respond_to?(:desktop_crs_data)
+old_report=AlmaSketchupMCP.session_model_revision_report(before_api,empty_snapshot)
+new_report=AlmaSketchupMCP.session_model_revision_report(after_api,empty_snapshot,pre_desktop:true)
+tests += 1; check!(new_report['complete'] && new_report['model_revision'] != old_report['model_revision'],'2027 full revision must cover its additional resources')
+tests += 1; check!(new_report['pre_desktop_revision']==old_report['model_revision'] && new_report['geometry_digest']==old_report['geometry_digest'],'the complete 2026 checksum must be reproduced for unchanged native geometry')
+altered=empty_snapshot.merge('materials'=>[{'name'=>'manual edit'}])
+changed=AlmaSketchupMCP.session_model_revision_report(after_api,altered,pre_desktop:true)
+tests += 1; check!(changed['pre_desktop_revision']!=old_report['model_revision'],'cross-version projection cannot remove material changes')
 
 puts JSON.generate({
   ok: true,

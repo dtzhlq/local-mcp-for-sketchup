@@ -1,4 +1,5 @@
 import { adoptAssemblySummary } from './model-accessibility-assembly-summary.mjs';
+import { reviewYfBayParameters } from './traditional-timber/native-yf-dian.mjs';
 import { validateGeometryEdits } from './model-geometry-contract.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -16,12 +17,14 @@ import { modelIdentityForAdoption, modelKeyForIdentity } from './model-identity.
 import { normalizeTextureTransform } from './object-operation-utils.mjs';
 import { validateNativeAssetOperation } from './model-accessibility-asset-edit.mjs';
 import { adoptParameterRoots } from './model-accessibility-scoped-readback.mjs';
+import { managedTimberRootUpdate, assertNativeProcedureRuntime, NATIVE_PROCEDURE_OPERATIONS, validateNativeProcedureOperation } from './native-procedures.mjs';
 
 export const EXISTING_MODEL_EDIT_PLAN_VERSION = '2026-07-existing-model-edit-plan.3';
 export const EXISTING_MODEL_EDIT_EXECUTION_TARGET_VALIDATION_VERSION = 'existing-edit-execution-target-validation.v1';
 
 const RISK_BY_OPERATION = Object.freeze({
   ...Object.fromEntries(AGENT_GATEWAY_ADDITIVE_CREATION_OPERATIONS.map((operation) => [operation, 'S3'])),
+  ...Object.fromEntries(NATIVE_PROCEDURE_OPERATIONS.map((operation) => [operation, 'S3'])),
   edit_geometry: 'S4',
   material: 'S2',
   attribute: 'S1',
@@ -83,6 +86,7 @@ const POST_MUTATION_TARGET_VALIDATION_PHASES = new Set([
   'finalization'
 ]);
 const CANONICAL_PID_PATH_PATTERN = /^pid:[1-9]\d*(?:\.[1-9]\d*)*$/;
+const NATIVE_PROCEDURE_OPERATION_SET = new Set(NATIVE_PROCEDURE_OPERATIONS);
 
 export function existingModelEditRiskForOperation(operation) {
   return RISK_BY_OPERATION[operation] || 'S4';
@@ -97,10 +101,23 @@ export function canPrepareExistingModelEditFromStructuralGroups({ operations, ta
     && CANONICAL_PID_PATH_PATTERN.test(target.entity_path));
 }
 
+function timberMemberFocus(operations,bindings=[]) {
+  return operations.filter(op=>op.timber_source?.member).map(op=>
+    bindings.find(b=>b.entity_path_before===op.entity_path)?.entity_path_after || op.entity_path);
+}
+
 function assemblyReplacementProjectionEligible(operations, targets, roots) {
+  if (operations?.length===1 && operations[0].op==='native_procedure_attach' && operations[0].instance_policy==='single' &&
+      operations[0].timber_source?.member) {
+    const target=operations[0].entity_path;
+    return /^pid:[1-9]\d*(?:\.[1-9]\d*)+$/.test(target) && roots?.length===1 && roots[0]===target.split('.')[0] &&
+      targets?.length===1 && targets[0].entity_path===target && operationAuxiliaryTargetReferences(operations[0]).length===0;
+  }
   return Array.isArray(roots) && roots.length > 0 && roots.every(p => /^pid:[1-9]\d*$/.test(p))
     && Array.isArray(targets) && targets.length > 0 && targets.every(t => roots.includes(t.entity_path))
-    && Array.isArray(operations) && operations.length > 0 && operations.every(op => op.op === 'replace_component_definition'
+    && Array.isArray(operations) && operations.length > 0 && operations.every(op => (op.op === 'replace_component_definition' || managedTimberRootUpdate(op) ||
+        (op.op === 'native_procedure_attach' && op.instance_policy === 'single' && op.timber_source &&
+          ['alma.timber.assembly','alma.timber.yf_dian.hall'].includes(op.procedure_type)))
       && roots.includes(op.entity_path) && targets.some(t => t.entity_path === op.entity_path)
       && operationAuxiliaryTargetReferences(op).length === 0);
 }
@@ -118,7 +135,7 @@ export function existingModelEditExecutionTargetValidationPolicy(plan) {
       throw new AgentContractError('OPERATION_NOT_ALLOWED', 'The reviewed assembly projection no longer describes bounded root replacements.');
     }
     return { version: EXISTING_MODEL_EDIT_EXECUTION_TARGET_VALIDATION_VERSION, mode: 'assembly_merkle',
-      source: 'hash_bound_root_definition_replacement', leaf_entities_materialized: false };
+      source: operations.some(managedTimberRootUpdate) ? 'hash_bound_root_procedure_update' : operations.some(op=>op.op==='native_procedure_attach') ? 'hash_bound_root_procedure_attach' : 'hash_bound_root_definition_replacement', leaf_entities_materialized: false };
   }
   const structuralEligible = validation?.version === 'existing-edit-target-validation.v1'
     && validation.mode === 'structural_groups'
@@ -188,14 +205,21 @@ export async function observeExistingModelEditExecutionState({
   runtime = plan?.runtime || 'mock',
   timeoutMs,
   phase = 'apply_preflight',
+  native_bindings = [],
+  expected_document_binding,
   expected_model_key,
   expected_model_revision
 } = {}) {
   if (!bridge) throw new Error('existing model edit execution observation requires a bridge');
   validatePlan(plan);
   const policy = existingModelEditExecutionTargetValidationPolicy(plan);
+  const hasTimberSource = plan.dsl_document.operations.some(operation => operation.timber_source);
   const adoption = policy.mode === 'assembly_merkle'
-    ? await adoptAssemblySummary({ bridge, timeoutMs, recursiveLimit: plan.budgets?.recursive_limit || 5000, rootPaths: plan.target_validation.recursive_root_paths })
+    ? await adoptAssemblySummary({ bridge, timeoutMs, recursiveLimit: plan.budgets?.recursive_limit || 5000, rootPaths: plan.target_validation.recursive_root_paths,
+        focusPaths:timberMemberFocus(plan.dsl_document.operations,native_bindings),
+        freshScopedRead: phase === 'finalization' || hasTimberSource,
+        committedReadback: phase === 'finalization' && expected_model_revision !== undefined,
+        expectedRevision: hasTimberSource ? expected_model_revision : undefined })
     : policy.mode === 'structural_groups'
     ? await bridge.adopt_open_model({
       runtime,
@@ -215,6 +239,10 @@ export async function observeExistingModelEditExecutionState({
       recursive_roots: plan.target_validation?.recursive_root_paths,
       read_only: true
     });
+  if (expected_document_binding && (adoption.document_id !== expected_document_binding.document_id
+    || adoption.session_id !== expected_document_binding.session_id)) {
+    throw new AgentContractError('MODEL_IDENTITY_MISMATCH', 'Finalization requires the original document session of the committed edit.');
+  }
   const modelRevision = modelRevisionForAdoption(adoption);
   const modelKey = modelKeyForIdentity(modelIdentityForAdoption(adoption));
   if (expected_model_key && modelKey !== expected_model_key) {
@@ -230,13 +258,16 @@ export async function observeExistingModelEditExecutionState({
 
   const requestedTargets = plan.targets.map(({ entity, ...target }) => target);
   const indexed = indexedAdoptionTargets(adoption);
+  reviewedNativeProcedureTargets(adoption,
+    plan.dsl_document.operations.filter(operation => NATIVE_PROCEDURE_OPERATION_SET.has(operation.op)), indexed,
+    { afterMutation: POST_MUTATION_TARGET_VALIDATION_PHASES.has(phase), bindings: native_bindings });
   addGeometryModelTarget(indexed, plan.dsl_document.operations, adoption);
   const sideEffectTargets = destructiveSideEffectTargets(plan);
   const validationTargets = uniqueTargets([...requestedTargets, ...sideEffectTargets]);
   const exactTargets = validationTargets.filter((target) => indexed.has(targetIdentity(target)));
   const postMutationValidation = POST_MUTATION_TARGET_VALIDATION_PHASES.has(phase);
   const expectedAbsentTargetIds = postMutationValidation
-    ? directDeleteTargetIdentities(plan)
+    ? removedContainerTargetIdentities(plan)
     : new Set();
   const expectedPresentTargets = postMutationValidation
     ? requestedTargets.filter((target) => !expectedAbsentTargetIds.has(targetIdentity(target)))
@@ -294,10 +325,10 @@ export async function observeExistingModelEditExecutionState({
   return { adoption, policy, summary };
 }
 
-function directDeleteTargetIdentities(plan) {
+function removedContainerTargetIdentities(plan) {
   const declaredTargetIds = new Set((plan?.targets || []).map(targetIdentity));
   return new Set((plan?.dsl_document?.operations || [])
-    .filter((operation) => operation?.op === 'delete')
+    .filter((operation) => operation?.op === 'delete' || operation?.op === 'explode_entity')
     .map(operationTargetReference)
     .filter((target) => target && declaredTargetIds.has(targetIdentity(target)))
     .map(targetIdentity));
@@ -328,7 +359,7 @@ export function validateExistingModelEditOperations(operations) {
     op: operation.op,
     risk: existingModelEditRiskForOperation(operation.op),
     destructive: ['delete', 'erase_entities', 'explode_entity'].includes(operation.op),
-    topology: ['reverse_face', 'pushpull_face', 'transform_entities', 'erase_entities', 'cut_hole', 'cut_slot', 'cut_recess', 'add_boss', 'add_raised_rib', 'boolean_union', 'boolean_difference', 'boolean_intersect', 'manifold_repair'].includes(operation.op),
+    topology: NATIVE_PROCEDURE_OPERATION_SET.has(operation.op) || ['reverse_face', 'pushpull_face', 'transform_entities', 'erase_entities', 'cut_hole', 'cut_slot', 'cut_recess', 'add_boss', 'add_raised_rib', 'boolean_union', 'boolean_difference', 'boolean_intersect', 'manifold_repair'].includes(operation.op),
     resource_mutation: RESOURCE_MUTATION_OPERATIONS.has(operation.op),
     resource_scope: operation.op === 'material' ? 'model_material_definition' : null
   }));
@@ -412,6 +443,15 @@ export async function prepareExistingModelEdit({ bridge, runtime = 'mock', timeo
   const normalizedInstruction = nonEmptyString(instruction, 'prepare_existing_model_edit.instruction');
   const operationValidation = validateExistingModelEditOperations(operations);
   const normalizedOperations = operationValidation.operations;
+  const nativeOperations = normalizedOperations.filter(operation => NATIVE_PROCEDURE_OPERATION_SET.has(operation.op));
+  let registeredFamilies = [];
+  if (nativeOperations.length) {
+    if (runtime !== 'queue') throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Reviewed native procedures require the live queue runtime; mock cannot execute native procedures.');
+    const capabilities = (await bridge.get_capabilities({ runtime, timeoutMs })).runtime;
+    assertNativeProcedureRuntime({ operations: nativeOperations }, runtime, capabilities);
+    registeredFamilies = capabilities.native_procedures.registered_families || [];
+    if (capabilities.compatibility?.ok !== true) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Reviewed native procedures require a compatible installed runtime.');
+  }
   if (runtime !== 'queue' && normalizedOperations.some(operation => ['place_component_asset', 'replace_component_asset'].includes(operation.op))) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Native SKP assets are unsupported by mock runtime.');
   const normalizedBudgets = normalizeBudgets({
     ...budgets,
@@ -420,6 +460,11 @@ export async function prepareExistingModelEdit({ bridge, runtime = 'mock', timeo
   if (normalizedOperations.length > normalizedBudgets.max_operations) throw new Error('existing model edit exceeds budgets.max_operations');
 
   const requestedTargets = normalizeTargets(targets, normalizedOperations);
+  if (runtime === 'queue' && readback_projection === undefined && recursive_roots === undefined
+      && normalizedOperations.length && normalizedOperations.every(managedTimberRootUpdate)) {
+    recursive_roots = [...new Set(normalizedOperations.map(op => op.entity_path))];
+    readback_projection = 'assembly-merkle.v2';
+  }
   const normalizedTargetValidation = normalizePreparationTargetValidation(target_validation, {
     sourceProposalBinding: source_proposal_binding,
     operations: normalizedOperations,
@@ -430,7 +475,9 @@ export async function prepareExistingModelEdit({ bridge, runtime = 'mock', timeo
     throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Assembly readback permits only explicit top-level instance definition replacements.');
   }
   const adoption = readback_projection === 'assembly-merkle.v2'
-    ? await adoptAssemblySummary({ bridge, timeoutMs, recursiveLimit: normalizedBudgets.recursive_limit, rootPaths: recursive_roots })
+    ? await adoptAssemblySummary({ bridge, timeoutMs, recursiveLimit: normalizedBudgets.recursive_limit, rootPaths: recursive_roots,
+      focusPaths:timberMemberFocus(normalizedOperations),
+      ...(normalizedOperations.some(op=>op.timber_source)?{freshScopedRead:true,expectedRevision:expected_model_revision}:{}) })
     : normalizedTargetValidation.mode === 'structural_groups'
     ? await bridge.adopt_open_model({
       runtime,
@@ -444,9 +491,10 @@ export async function prepareExistingModelEdit({ bridge, runtime = 'mock', timeo
       ? await adoptParameterRoots({ bridge, runtime, timeoutMs, recursiveLimit: normalizedBudgets.recursive_limit, rootPaths: recursive_roots })
       : await bridge.adopt_open_model({ runtime, timeoutMs, recursive: true, recursive_limit: normalizedBudgets.recursive_limit, recursive_roots, read_only: true });
   const indexed = indexedAdoptionTargets(adoption);
+  const reviewedNativeTargets = reviewedNativeProcedureTargets(adoption, nativeOperations, indexed, { registeredFamilies });
   addGeometryModelTarget(indexed, normalizedOperations, adoption);
   const blockers = [];
-  if (recursive_roots && (normalizedOperations.some(operation => !['replace_component_definition', 'edit_geometry'].includes(operation.op)) || requestedTargets.some(target => { const matches = (adoption.recursive_index || []).filter(entry => recursive_roots.includes(entry.entity_path) && (target.entity_path ? entry.entity_path === target.entity_path : [entry.id, entry.reference, entry.persistent_id].includes(target.target_id))); return matches.length !== 1; }))) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Scoped assembly review permits only replacements of the explicitly indexed root instances');
+  if (recursive_roots && readback_projection !== 'assembly-merkle.v2' && (normalizedOperations.some(operation => !['replace_component_definition', 'edit_geometry'].includes(operation.op)) || requestedTargets.some(target => { const matches = (adoption.recursive_index || []).filter(entry => recursive_roots.includes(entry.entity_path) && (target.entity_path ? entry.entity_path === target.entity_path : [entry.id, entry.reference, entry.persistent_id].includes(target.target_id))); return matches.length !== 1; }))) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Scoped assembly review permits only replacements of the explicitly indexed root instances');
   if (normalizedTargetValidation.mode === 'full_recursive' && adoption.recursive_truncated) {
     blockers.push({ code: 'recursive_index_truncated', message: 'Recursive entity index was truncated; increase recursive_limit before review.' });
   }
@@ -470,7 +518,8 @@ export async function prepareExistingModelEdit({ bridge, runtime = 'mock', timeo
         blockers.push({ code: 'operation_target_not_declared', operation_index: index, op: operation.op, target: publicTargetReference(primaryTarget), message: 'The operation target is not present in the reviewed target set.' });
       }
       const indexedTarget = indexed.get(primaryId);
-      if (indexedTarget && Array.isArray(indexedTarget.allowed_operations) && !(operation.op === 'replace_component_asset' ? indexedTarget.allowed_operations.includes('replace_component_definition') : indexedTarget.allowed_operations.includes(operation.op))) {
+      const reviewedNativeTarget = NATIVE_PROCEDURE_OPERATION_SET.has(operation.op) && reviewedNativeTargets.has(primaryId);
+      if (indexedTarget && !reviewedNativeTarget && Array.isArray(indexedTarget.allowed_operations) && !(operation.op === 'replace_component_asset' ? indexedTarget.allowed_operations.includes('replace_component_definition') : indexedTarget.allowed_operations.includes(operation.op))) {
         blockers.push({ code: 'operation_not_allowed_for_target', operation_index: index, op: operation.op, target: publicTargetReference(primaryTarget), message: 'The operation is not allowed for this indexed entity type.' });
       }
     }
@@ -761,25 +810,30 @@ export async function applyReviewedExistingModelEdit({ bridge, runtime = 'mock',
   const reviewArtifact = path.join(outputDir, 'review-decision.json');
   await writeJson(reviewArtifact, { ...trustedReview, authorization });
   if (preflight.policy.mode === 'assembly_merkle' && !save_model && !capture_view) {
+    const reviewedTimberCommit = operations.length === 1 && (managedTimberRootUpdate(operations[0]) ||
+      (operations[0].op === 'native_procedure_attach' && !!operations[0].timber_source));
     const built = await bridge.build_model({ runtime, timeoutMs, snapshot_detail: false,
-      code: JSON.stringify({ version: 1, units: 'mm', operations }) });
-    const result = {
-      kind: 'apply_reviewed_model_edit', ok: false, verification_pending: true,
-      plan_id: loadedPlan.plan_id, risk_level: loadedPlan.risk_level, model_key: loadedPlan.model_key,
-      model_revision_before: currentRevision, authorization, review: trustedReview,
-      mutation_receipt: built.mutation_receipt,
-      assembly_scope_baseline: assemblyOutsideState(preflight.adoption, loadedPlan),
-      assembly_root_placement_baseline: assemblyRootPlacements(preflight.adoption, loadedPlan),
-      artifacts: { review: reviewArtifact }, iteration: { artifacts: {}, saved_model: null }
-    };
+      code: JSON.stringify({ version: 1, units: 'mm', operations }) }, {reviewedTimberCommit});
+    const result = committedAssemblyResult({plan: loadedPlan, adoption: preflight.adoption,
+      authorization, review: trustedReview, reviewArtifact, snapshot: built.snapshot, receipt: built.mutation_receipt});
     if (!built.snapshot?.model_revision_complete || !built.snapshot.model_revision) {
-      throw new AgentContractError('MODEL_REVISION_INCOMPLETE', 'Committed assembly replacement lacks a full native revision. Do not replay it.');
+      throw new AgentContractError('MODEL_REVISION_INCOMPLETE', 'Committed assembly replacement lacks a full native revision. Do not replay it.', {
+        details: {
+          commit_state: built.mutation_receipt?.commit_state,
+          ...nativeRevisionDiagnostics(built.snapshot)
+        }
+      });
     }
     // Persist the compact commit before another read, save, capture, or report.
-    if (typeof trusted_commit_observer === 'function') await trusted_commit_observer({
-      applied: structuredClone(result), model_revision_after: built.snapshot.model_revision });
+    if (typeof trusted_commit_observer === 'function') {
+      const disposition = await trusted_commit_observer({
+        applied: structuredClone(result), model_revision_after: built.snapshot.model_revision });
+      // The gateway has journaled this pending result. Its signed receipt finalizer
+      // performs the document-bound readback on both normal and recovery paths.
+      if (disposition === 'finalize_from_receipt') return result;
+    }
     const after = await observeExistingModelEditExecutionState({ bridge, plan: loadedPlan, runtime, timeoutMs,
-      phase: 'gateway_post_apply', expected_model_key: loadedPlan.model_key, expected_model_revision: built.snapshot.model_revision });
+      phase: 'gateway_post_apply', native_bindings:result.iteration.native_procedure_bindings, expected_model_key: loadedPlan.model_key, expected_model_revision: built.snapshot.model_revision });
     verifyAssemblyReplacementReadback(result, after.adoption, loadedPlan);
     result.ok = true; result.verification_pending = false;
     result.execution_target_validation = { version: EXISTING_MODEL_EDIT_EXECUTION_TARGET_VALIDATION_VERSION,
@@ -873,6 +927,12 @@ function reviewedExecutionOperation(operation, planTargets = []) {
       throw new AgentContractError('PLAN_HASH_MISMATCH', 'The reviewed operation does not resolve to exactly one hash-bound entity-path target.');
     }
     const reviewedTarget = matchingTargets[0];
+    if (NATIVE_PROCEDURE_OPERATION_SET.has(operation.op)) {
+      const expectedPolicy = operation.instance_policy === 'single' ? 'make_unique' : 'definition_wide';
+      if (reviewedTarget.instance_policy !== expectedPolicy)
+        throw new AgentContractError('PLAN_HASH_MISMATCH', 'Reviewed occurrence scope differs from the procedure scope.');
+      return result; // Native DSL uses the reviewed single/all vocabulary.
+    }
     result.edit_scope = reviewedTarget.edit_scope;
     result.instance_policy = reviewedTarget.instance_policy;
     if (reviewedTarget.instance_id) result.instance_id = reviewedTarget.instance_id;
@@ -883,6 +943,15 @@ function reviewedExecutionOperation(operation, planTargets = []) {
   }
   if (CONFIRMED_OPERATIONS.has(result.op)) result.confirmed = true;
   return result;
+}
+
+export function nativeRevisionDiagnostics(snapshot) {
+  return {
+    model_revision_blockers: snapshot?.model_revision_blockers ?? [],
+    model_revision_unique_entities: snapshot?.model_revision_unique_entities,
+    model_revision_unique_entity_limit: snapshot?.model_revision_unique_entity_limit,
+    model_revision_reachable_definitions: snapshot?.model_revision_reachable_definitions
+  };
 }
 
 export function modelRevisionForAdoption(adoption) {
@@ -986,6 +1055,9 @@ function normalizeOperations(operations) {
     const op = nonEmptyString(operation.op, `prepare_existing_model_edit.operations[${index}].op`);
     if (op === 'reset') throw new Error('prepare_existing_model_edit does not allow reset');
     const normalized = structuredClone({ ...operation, op });
+    if (NATIVE_PROCEDURE_OPERATION_SET.has(op) && !Object.hasOwn(normalized, 'instance_policy')) {
+      normalized.instance_policy = 'single';
+    }
     validateExistingOperationContract(normalized, index);
     return normalized;
   });
@@ -995,6 +1067,10 @@ function validateExistingOperationContract(operation, index) {
   const field = (name) => `prepare_existing_model_edit.operations[${index}].${name}`;
   if (!Object.hasOwn(RISK_BY_OPERATION, operation.op)) {
     throw new AgentContractError('INVALID_ARGUMENT', `${field('op')} is not supported by the reviewed existing-model engine.`);
+  }
+  if (NATIVE_PROCEDURE_OPERATION_SET.has(operation.op)) {
+    validateNativeProcedureOperation(operation);
+    return;
   }
   if (ADDITIVE_CREATION_OPERATIONS.has(operation.op)) {
     validateAdditiveCreationContract(operation, index);
@@ -1244,6 +1320,11 @@ function normalizeTargets(targets, operations) {
     if (target.entity_path) {
       target.edit_scope ||= target.editScope || 'instance_path';
       target.instance_policy ||= target.instancePolicy || 'definition_wide';
+      const native = operations.find(op => op.entity_path === target.entity_path && NATIVE_PROCEDURE_OPERATION_SET.has(op.op));
+      if (native) {
+        target.instance_policy = native.instance_policy === 'all' ? 'definition_wide' : 'make_unique';
+        if (target.instance_policy === 'make_unique') target.instance_id = target.entity_path.slice(4).split('.')[0];
+      }
       target.instance_id ||= target.instanceId;
     } else if (target.target_id) {
       target.edit_scope = 'top_level';
@@ -1489,8 +1570,87 @@ function summarizeIndexedTarget(entry) {
     definition_name: entry.definition_name || entry.definition || null,
     affected_instance_count: entry.affected_instance_count || 1,
     shared_definition: entry.shared_definition === true,
-    allowed_operations: entry.allowed_operations || []
+    allowed_operations: entry.allowed_operations || [],
+    ...(entry.native_procedure_review ? { native_procedure_review: structuredClone(entry.native_procedure_review) } : {})
   };
+}
+
+// Native operations have a separate host capability and target contract. Verify
+// the target and disclose the shared-definition scope before generic review.
+function reviewedNativeProcedureTargets(adoption, operations, indexed, { afterMutation = false, bindings = [], registeredFamilies = [] } = {}) {
+  const accepted = new Set();
+  const projected = new Map();
+  // Compare the last requested state with the host after atomic batches. Before
+  // execution advance each target's status in order (attach, update, detach).
+  const verification = afterMutation ? [...new Map(operations.map(op => [targetIdentity(op),op])).values()] : operations;
+  for (const operation of verification) {
+    const identity = targetIdentity(operation);
+    const binding = afterMutation && operation.entity_path && bindings.find(b => b.entity_path_before === operation.entity_path && b.entity_path_after);
+    const path = binding?.entity_path_after || operation.entity_path;
+    const matches = path ? (adoption.recursive_index || []).filter(e => e.entity_path === path)
+      : (adoption.entities || []).filter(e => [e.id, e.persistent_id].includes(operation.target_id));
+    let entry = matches[0];
+    if (entry && /^pid:[1-9]\d*$/.test(path) && !Object.hasOwn(entry, 'native_procedure')) {
+      const top = adoption.entities?.find(row => String(row.persistent_id) === String(entry.persistent_id));
+      if (top && Object.hasOwn(top, 'native_procedure')) entry = {...entry,native_procedure:top.native_procedure};
+    }
+    if (matches.length !== 1 || entry.entity_type !== 'component_instance' || !Object.hasOwn(entry, 'native_procedure'))
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Expected exactly one observed ComponentInstance with native procedure metadata.');
+    const native = projected.has(identity) ? projected.get(identity) : entry.native_procedure;
+    const peers = adoption.recursive_index || [];
+    const recursive = path ? entry : peers.find(e => e.entity_path === `pid:${entry.persistent_id}`);
+    if (operation.instance_policy === 'all' && (!recursive || adoption.recursive_truncated))
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Definition-wide review requires a complete occurrence index.');
+    const definitionId = recursive?.entity_definition_persistent_id;
+    const affected = operation.instance_policy === 'all' && definitionId
+      ? peers.filter(e => e.entity_definition_persistent_id === definitionId).map(e => e.entity_path)
+      : [path || recursive?.entity_path || `pid:${entry.persistent_id}`];
+    if (operation.instance_policy === 'all' && (recursive.entity_definition_occurrence_count || recursive.affected_instance_count || 1) > affected.length)
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Definition-wide review cannot enumerate all affected occurrences.');
+    const attach = operation.op === 'native_procedure_attach';
+    const detach = operation.op === 'native_procedure_detach';
+    if (!afterMutation && (attach ? native !== null : !native || (!detach && (native.mutable !== true || native.type_source !== 'bridge_marker'))))
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Attach requires a regular component. Editing requires managed procedure parameters.');
+    if (!afterMutation && operation.procedure_type && !attach && operation.procedure_type !== native.procedure_type)
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Requested procedure family differs from the observed family.');
+    if (!afterMutation && operation.op === 'native_procedure_update' && native?.procedure_type === 'follow_me')
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Follow Me accepts control geometry edits instead of scalar parameters.');
+    if (!afterMutation && operation.op === 'native_procedure_edit_controls' && native?.procedure_type !== 'follow_me')
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Only Follow Me accepts path/profile edits.');
+    if (afterMutation && (detach ? native !== null : !native?.mutable))
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Observed procedure differs from its requested final state.');
+    const locked = entry.locked || affected.some(p => indexed.get(`entity_path:${p}`)?.effective_locked);
+    const original = indexed.get(identity)?.native_procedure_review;
+    const type = operation.procedure_type || native?.procedure_type;
+    const family = registeredFamilies.find(candidate => candidate.id === type) || native?.family;
+    const parameterUnits = Object.fromEntries(Object.entries(family?.parameters || {}).filter(([, spec]) => spec.unit).map(([key, spec]) => [key, spec.unit]));
+    const yfBayChange = !afterMutation && operation.op === 'native_procedure_update'
+      ? reviewYfBayParameters(native,operation.parameters) : null;
+    const familyUnits = { ...original?.family_parameter_units };
+    if (type && Object.keys(parameterUnits).length) familyUnits[type] = parameterUnits;
+    indexed.set(identity, { ...entry, affected_instance_count: affected.length, shared_definition: affected.length > 1,
+      effective_locked: locked === true, native_procedure_review: {
+        version: 'reviewed-native-occurrence.v2', instance_policy: operation.instance_policy,
+        affected_paths: affected, procedure_type: native?.procedure_type || operation.procedure_type,
+        ...(Object.keys(familyUnits).length ? { family_parameter_units: familyUnits } : {}),
+        ...(yfBayChange ? {yf_bay_change:yfBayChange} : {}),
+        type_source: original?.type_source || native?.type_source || 'non_procedural',
+        parameters_before: original ? original.parameters_before : native?.parameters || null
+      } });
+    if (!afterMutation) projected.set(identity, detach ? null : {
+      ...native, mutable:true, type_source:'bridge_marker', procedure_type: operation.procedure_type || native?.procedure_type,
+      parameters: {...(native?.parameters || {}), ...operation.parameters},
+      ...(native?.yf_bay_edit ? {yf_bay_edit:{
+        ...native.yf_bay_edit,
+        ...(operation.parameters?.member_overrides ? {rows:[...native.yf_bay_edit.implicit_rows,...JSON.parse(operation.parameters.member_overrides)]} : {}),
+        ...(yfBayChange ? {from_pairs:operation.parameters.side_bay_pairs ?? native.yf_bay_edit.from_pairs,
+          rows:yfBayChange.retained,implicit_rows:yfBayChange.retained,
+          applied_actions:[...native.yf_bay_edit.applied_actions,...yfBayChange.resolved]} : {})
+      }} : {})
+    });
+    accepted.add(identity);
+  }
+  return accepted;
 }
 
 function indexedAdoptionTargets(adoption) {
@@ -1597,7 +1757,9 @@ export function existingModelEditApprovalReviewContext(plan) {
       edit_scope: target.edit_scope || null,
       instance_policy: target.instance_policy || null,
       affected_instance_count: target.entity?.affected_instance_count || 1,
-      shared_definition: target.entity?.shared_definition === true
+      shared_definition: target.entity?.shared_definition === true,
+      ...(target.entity?.native_procedure_review
+        ? { native_procedure_review: structuredClone(target.entity.native_procedure_review) } : {})
     })),
     destructive_side_effects: {
       version: plan.destructive_side_effects?.version || 'existing-model-edit-destructive-side-effects.v1',
@@ -1615,10 +1777,7 @@ export function existingModelEditApprovalReviewContext(plan) {
         policy_effect: 'none'
       }))
     },
-    operations: plan.operation_contracts.map((contract) => approvalOperationSummary(
-      contract,
-      plan.dsl_document.operations[contract.index]
-    )),
+    operations: approvalOperationSummaries(plan),
     ...(geometryValidation ? { geometry_validation: geometryValidation } : {}),
     execution: plan.execution_contract || null,
     ...(plan.trusted_model_copy_auto_approval ? {
@@ -1659,7 +1818,41 @@ function booleanGeometryValidationDisclosure(plan) {
   };
 }
 
-function approvalOperationSummary(contract, operation = {}) {
+function approvalOperationSummaries(plan) {
+  const nativeStates = new Map(plan.targets
+    .filter(target => target.entity?.native_procedure_review)
+    .map(target => [targetIdentity(target), structuredClone(target.entity.native_procedure_review)]));
+  return plan.operation_contracts.map(contract => {
+    const operation = plan.dsl_document.operations[contract.index];
+    let nativeProcedure = null;
+    if (NATIVE_PROCEDURE_OPERATION_SET.has(operation.op)) {
+      const identity = targetIdentity(operation);
+      const state = nativeStates.get(identity);
+      const type = operation.procedure_type || state?.procedure_type || null;
+      nativeProcedure = {
+        procedure_type: type,
+        instance_policy: operation.instance_policy,
+        parameters: operation.parameters ? structuredClone(operation.parameters) : null,
+        parameters_before: state?.parameters_before ? structuredClone(state.parameters_before) : null,
+        length_units: type === 'copy_along' ? 'mm' : null,
+        ...(state?.family_parameter_units?.[type] ? { parameter_units: state.family_parameter_units[type] } : {}),
+        ...(state?.affected_paths ? { affected_paths: state.affected_paths } : {}),
+        ...(operation.controls ? { controls: operation.controls } : {}),
+        ...(operation.retain ? { retain: operation.retain } : {})
+      };
+      // Later operations on the same target must disclose the preceding patch,
+      // not repeat the original model values as though each ran independently.
+      nativeStates.set(identity, {
+        ...state, procedure_type: nativeProcedure.procedure_type,
+        parameters_before: operation.op === 'native_procedure_attach' ? nativeProcedure.parameters
+          : { ...nativeProcedure.parameters_before, ...nativeProcedure.parameters }
+      });
+    }
+    return approvalOperationSummary(contract, operation, nativeProcedure);
+  });
+}
+
+function approvalOperationSummary(contract, operation = {}, nativeProcedure = null) {
   const rawTools = operation.tools ?? operation.tool_ids ?? operation.toolIds ?? operation.tool_id ?? operation.toolId;
   const tools = (Array.isArray(rawTools) ? rawTools : (rawTools === undefined ? [] : [rawTools]))
     .map((tool) => typeof tool === 'object' && tool !== null
@@ -1677,6 +1870,7 @@ function approvalOperationSummary(contract, operation = {}) {
     color: contract.op === 'material' ? operation.color || null : null,
     alpha: contract.op === 'material' ? operation.alpha ?? null : null,
     target: operation.entity_path || operation.entityPath || operation.target_id || operation.targetId || null,
+    ...(nativeProcedure ? { native_procedure: nativeProcedure } : {}),
     tools,
     result_id: operation.result_id || operation.resultId || null,
     result_name: operation.result_name || operation.resultName || null,
@@ -1723,31 +1917,102 @@ function addGeometryModelTarget(indexed, operations, adoption) {
   adoption.recursive_index=[...(adoption.recursive_index||[]),indexed.get('entity_path:model')];
 }
 
-function assemblyOutsideState(adoption, plan) {
+export function committedAssemblyResult({plan, adoption, authorization, review, reviewArtifact, snapshot, receipt}) {
+  const bindings = snapshot?.native_procedure_results?.map(({entity_path_before, entity_path_after}) =>
+    ({entity_path_before, entity_path_after}));
+  return {
+    kind: 'apply_reviewed_model_edit', ok: false, verification_pending: true,
+    plan_id: plan.plan_id, risk_level: plan.risk_level, model_key: plan.model_key,
+    model_revision_before: plan.model_revision, authorization, review, mutation_receipt: receipt,
+    assembly_document_binding: {document_id: adoption.document_id, session_id: adoption.session_id},
+    assembly_scope_baseline: assemblyOutsideState(adoption, plan),
+    assembly_root_placement_baseline: assemblyRootPlacements(adoption, plan),
+    artifacts: {review: reviewArtifact}, iteration: {artifacts: {}, saved_model: null,
+      ...(bindings?.length ? {native_procedure_bindings: bindings} : {})}
+  };
+}
+
+function assemblyOutsideState(adoption, plan, bindings=[]) {
+  const selected=timberMemberFocus(plan.dsl_document.operations,bindings)[0];
+  if (selected) {
+    const rows=adoption.recursive_index;
+    const ancestors=selected.split('.').map((_,index)=>selected.split('.').slice(0,index+1).join('.'));
+    const outside={};
+    // Check each sibling along the isolated branch. make_unique can assign a
+    // new PID to an otherwise unchanged instance in the privately copied parent.
+    for (const [depth,path] of ancestors.entries()) {
+      const siblings=rows.filter(row=>(row.parent_entity_path||null)===(ancestors[depth-1]||null) && row.entity_path!==path);
+      const fingerprints=siblings.map(row=>sha256Canonical({reference:row.reference,name:row.name||null,
+        geometry:row.geometry_summary?.subtree_digest ?? row.geometry_summary, transformation:row.world_transform,
+        material:row.material??null,tag:row.tag??null,visible:row.visible!==false,locked:row.locked===true})).sort();
+      outside[String(depth)]=sha256Canonical(fingerprints);
+    }
+    return { [ancestors[0]]:sha256Canonical(outside) };
+  }
   const roots = new Set(plan.dsl_document.operations.map(op => op.entity_path));
   return Object.fromEntries((adoption.recursive_index || []).filter(row => /^pid:[1-9]\d*$/.test(row.entity_path) && !roots.has(row.entity_path))
     .map(row => [row.entity_path, sha256Canonical(stableEntity(row))]).sort(([a],[b]) => a.localeCompare(b)));
 }
-function assemblyRootPlacements(adoption, plan) {
-  const roots = new Set(plan.dsl_document.operations.map(op => op.entity_path));
-  return Object.fromEntries((adoption.recursive_index || []).filter(row => roots.has(row.entity_path)).map(row => [row.entity_path,
-    sha256Canonical({ transform: row.transform || null, transformation: row.transformation || null, world_transform: row.world_transform || null })]));
+function assemblyRootPlacements(adoption, plan, bindings=[]) {
+  const roots = new Map(plan.dsl_document.operations.map(op => [op.entity_path,op]));
+  const before=new Map(bindings.map(b=>[b.entity_path_after,b.entity_path_before]));
+  const original=row=>before.get(row.entity_path)||row.entity_path;
+  return Object.fromEntries((adoption.recursive_index || []).filter(row => roots.has(original(row))).map(row => [original(row),
+    sha256Canonical({ transform:row.transform || null, transformation:row.transformation || null, world_transform:row.world_transform || null,
+      ...(roots.get(original(row)).timber_source ? {material:row.material??null,tag:row.tag??null,visible:row.visible!==false} : {}) })]));
 }
+
+function sameNativeRootParameter(key, requested, observed) {
+  if (typeof requested === 'number') return typeof observed === 'number' && Math.abs(requested-observed) <= 1e-6;
+  if (requested === observed) return true;
+  if (['bay_lengths','project_parameters','topology_changes','member_overrides','shape_json','start_mm','end_mm'].includes(key)) {
+    try { return sha256Canonical(JSON.parse(requested)) === sha256Canonical(JSON.parse(observed)); } catch { return false; }
+  }
+  return false;
+}
+export function nativeProcedureMatchesReviewedParameters(observed, operation) {
+  return observed?.mutable === true && observed.procedure_type === operation.procedure_type
+    && Object.entries(operation.parameters || {}).every(([key, value]) => Object.hasOwn(observed.parameters || {}, key)
+      && sameNativeRootParameter(key, value, observed.parameters[key]));
+}
+
 export function verifyAssemblyReplacementReadback(applied, adoption, plan) {
   if (existingModelEditExecutionTargetValidationPolicy(plan).mode !== 'assembly_merkle'
     || adoption.assembly_projection_complete !== true || !applied.assembly_scope_baseline) {
     throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'Assembly finalization needs its committed scope baseline and complete native projection.');
   }
-  if (sha256Canonical(applied.assembly_scope_baseline) !== sha256Canonical(assemblyOutsideState(adoption, plan))) {
-    throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Objects outside the selected assembly roots changed.');
+  const binding = applied.assembly_document_binding;
+  if (binding && (adoption.document_id !== binding.document_id || adoption.session_id !== binding.session_id)) {
+    throw new AgentContractError('MODEL_IDENTITY_MISMATCH', 'Assembly finalization requires the document session where the edit committed.');
   }
-  if (sha256Canonical(applied.assembly_root_placement_baseline) !== sha256Canonical(assemblyRootPlacements(adoption, plan))) {
-    throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Replacement unexpectedly moved or scaled the selected root.');
+  const bindings=applied.iteration?.native_procedure_bindings || [];
+  if (sha256Canonical(applied.assembly_scope_baseline) !== sha256Canonical(assemblyOutsideState(adoption, plan, bindings))) {
+    throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Objects outside the selected assembly roots changed.', {
+      details: {phase: 'assembly_outside_roots'}
+    });
+  }
+  if (sha256Canonical(applied.assembly_root_placement_baseline) !== sha256Canonical(assemblyRootPlacements(adoption, plan, bindings))) {
+    throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Replacement unexpectedly moved or scaled the selected root.', {
+      details: {phase: 'assembly_root_placement'}
+    });
   }
   for (const op of plan.dsl_document.operations) {
-    const rows = adoption.recursive_index.filter(row => row.entity_path === op.entity_path);
+    const after=bindings.find(b=>b.entity_path_before===op.entity_path)?.entity_path_after||op.entity_path;
+    const rows = adoption.recursive_index.filter(row => row.entity_path === after);
+    if (op.op === 'native_procedure_attach' || managedTimberRootUpdate(op)) {
+      const observed = rows.length === 1 && (rows[0].native_procedure ?? adoption.entities?.find(
+        row => String(row.persistent_id) === String(rows[0].persistent_id))?.native_procedure);
+      if (!nativeProcedureMatchesReviewedParameters(observed, op)) {
+        throw new AgentContractError('MODEL_REVISION_MISMATCH','The selected root does not have the reviewed native procedure and parameters.', {
+          details: {phase: 'assembly_root_procedure'}
+        });
+      }
+      continue;
+    }
     if (rows.length !== 1 || (rows[0].entity_definition_name || rows[0].definition_name || rows[0].definition) !== op.definition) {
-      throw new AgentContractError('MODEL_REVISION_MISMATCH', 'The selected root does not reference the reviewed replacement definition.');
+      throw new AgentContractError('MODEL_REVISION_MISMATCH', 'The selected root does not reference the reviewed replacement definition.', {
+        details: {phase: 'assembly_root_definition'}
+      });
     }
   }
   return true;

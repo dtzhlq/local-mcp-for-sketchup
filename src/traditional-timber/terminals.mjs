@@ -31,7 +31,7 @@ export function buildTerminals(b,p,u,l){
  const flame=b.leaf('corner-flame-pearl','profile_extrude',{origin:[0,-.09*C,0],plane:'xz',outer:[[-.24,0],[.24,0],[.30,.19],[.20,.32],[.22,.51],[.08,.42],[0,.6],[-.12,.37],[-.23,.45],[-.20,.29],[-.3,.18]].map(q=>q.map(v=>v*C)),depth:.18*C},'flame_pearl','Detail_RoofTile','YF13:8b .6chi fire pearl; project plain flame silhouette');
  for(const subsidiary of [false,true]){
   const layout=subsidiary?subsidiaryLayout(p,u,l):l;
-  const {outer,localPoint,rafter,board,f}=roofSurfaceLayout(u,layout,{subsidiary});
+  const {outer,localPoint,rafter,board,f}=roofSurfaceLayout(u,layout,{subsidiary,parameters:p});
   const layers=subsidiary?9:33,cover=rafter+board+.585*C;
   for(const sx of [-1,1])for(const sy of [-1,1]){
    const key=`${subsidiary?'sub':'main'}-terminal-${sx}-${sy}`,angle=Math.atan2(sy,sx)*180/Math.PI;

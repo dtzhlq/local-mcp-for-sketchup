@@ -47,7 +47,7 @@ const DEFAULT_PARAMETERS = Object.freeze({
   sink_counter: { width_mm: 1200, depth_mm: 650, height_mm: 900, thickness_mm: 28, sink_width_mm: 740, sink_depth_mm: 440, sink_height_mm: 180, sink_offset_x_mm: 230, sink_offset_y_mm: 60 },
   sink: { width_mm: 740, depth_mm: 440, height_mm: 180 }, reading_chair: { width_mm: 760, depth_mm: 790, seat_height_mm: 440, back_height_mm: 960 }, side_table: { radius_mm: 310, height_mm: 535 }, pendant_light: { radius_mm: 235, shade_height_mm: 300, drop_mm: 900 }, potted_plant: { height_mm: 1250, pot_height_mm: 370, pot_radius_mm: 195 }
 });
-const TASK_TITLES = { traditional_assembly:'Source-bound semantic traditional assembly', traditional_timber:'Yingzao Fashi five-bay ten-rafter hip-roof hall with subsidiary eaves', window: 'Detailed double sash window', door: 'Detailed left hinged door', cabinet: 'Three drawer cabinet', sink_counter: 'Countertop with real sink opening', asset_placement: 'Place complete built-in asset roots' };
+const TASK_TITLES = { traditional_assembly:'Source-bound semantic traditional assembly', traditional_timber:'Yingzao Fashi ten-rafter hip-roof hall with subsidiary eaves (five bays by default)', window: 'Detailed double sash window', door: 'Detailed left hinged door', cabinet: 'Three drawer cabinet', sink_counter: 'Countertop with real sink opening', asset_placement: 'Place complete built-in asset roots' };
 const COORDINATES = Object.freeze({ units: 'mm', angles: 'degrees', world: 'SketchUp world X/Y/Z; +Z is up.', local: '+X is width; +Y is depth/back; +Z is up; furniture and joinery face -Y.', origin: 'Window/door: outer frame lower left at Y=0. Cabinet: carcass lower left at Y=0, feet at Z=0. Sink-counter: counter lower left projected to floor. Round assets: center axis; pendant origin is shade lower edge.', transform_order: 'Construct the definition in local mm, rotate about local Z, then translate its origin to world origin_mm. Positive rotation is counterclockwise viewed from +Z.', limits: 'This helper supports Z rotation only. No implicit scaling, mirroring, host wall cutting, or automatic alignment.' });
 const BOUNDARIES = Object.freeze({ preflight_is_quality_acceptance: false, geometry_requires_live_measurement: true, close_views_required: true, approval_policy_unchanged: true, task_requirements_frozen_after_creation: true, max_automatic_refinements_per_part: 3, mock_is_live_acceptance: false });
 
@@ -85,12 +85,12 @@ export function getModelAccessibilityTaskCatalog({ task, detail = 'summary', que
 function dependencyDescriptions(kind) {
   if(kind==='traditional_assembly')return ['Parameters are finite numbers, positive bay arrays or declared family enums; each value must participate in layout, a family binding or explicit geometry.', 'Grid/path frames, roofs and eaves share one solver and explicit bearing/surface connections. Cardinal paths allow only equal-level 90-degree turns.', 'Placement or shared instances is explicit. Ordinary geometry/operation budgets apply; unknown roof topologies return a non-executing proposal.', 'Frozen source/rule/rendering versions are required for selected-root parameter editing.'];
   const base = ['Every required parameter must be a finite JSON number in the declared range; numeric strings are rejected.', 'Provide placement or instances, never both. At most 12 instances keep required captures within the existing 24-view quality gate.', 'Bounds are helper support limits, not universal construction regulations.'];
-  const byKind = { traditional_timber:['chi_mm is required. Other lengths are in chi; main/subsidiary material grades are fixed at 2/3.','The frozen preset has five bays, ten rafter spans and one inner column line.','Creation requires a frozen rule package; native acceptance belongs to the actual generated model. One overview is required; hidden joint simplification and selected dimensions remain explicit.'], cabinet: ['handle_length_mm <= width_mm - 64; drawer_extension_mm <= depth_mm - 90.', '(height_mm - 100 - 3 * front_gap_mm) / 3 > 55; drawer fronts and cavity must remain positive.'], reading_chair: ['back_height_mm >= seat_height_mm + 300.'], pendant_light: ['drop_mm >= shade_height_mm + 150.'], potted_plant: ['height_mm >= pot_height_mm + 400.'], sink_counter: ['sink_offset_x_mm + sink_width_mm <= width_mm - 25.', 'sink_offset_y_mm + sink_depth_mm + 90 <= depth_mm, leaving a supported faucet mount behind the rim.', 'height_mm - sink_height_mm >= 100; thickness_mm < sink_height_mm.', 'The rectangular through opening is sink_width_mm - 36 by sink_depth_mm - 36, inset 18 mm from the sink rim.'] };
+  const byKind = { traditional_timber:['chi_mm is required. Other lengths are in chi; main/subsidiary material grades are fixed at 2/3.','The original preset has five bays, ten rafter spans and one inner column line. side_bay_pairs selects one to three symmetric pairs; three and seven bays are project variants. The central entrance stays on its axis.','Creation requires a frozen rule package; native acceptance belongs to the actual generated model. One overview is required; hidden joint simplification and selected dimensions remain explicit.'], cabinet: ['handle_length_mm <= width_mm - 64; drawer_extension_mm <= depth_mm - 90.', '(height_mm - 100 - 3 * front_gap_mm) / 3 > 55; drawer fronts and cavity must remain positive.'], reading_chair: ['back_height_mm >= seat_height_mm + 300.'], pendant_light: ['drop_mm >= shade_height_mm + 150.'], potted_plant: ['height_mm >= pot_height_mm + 400.'], sink_counter: ['sink_offset_x_mm + sink_width_mm <= width_mm - 25.', 'sink_offset_y_mm + sink_depth_mm + 90 <= depth_mm, leaving a supported faucet mount behind the rim.', 'height_mm - sink_height_mm >= 100; thickness_mm < sink_height_mm.', 'The rectangular through opening is sink_width_mm - 36 by sink_depth_mm - 36, inset 18 mm from the sink rim.'] };
   return [...base, ...(byKind[kind] || [])];
 }
 function fixedDesign(kind) {
   if(kind==='traditional_assembly')return 'No whole-building preset switch. The stored semantic plan declares supported families, layout, connections, selected dimensions and simplifications.';
-  return ({ traditional_timber:'Fixed YF five-bay single-trough hip-roof dian with open subsidiary eaves, central double board door and four po-zi-ling windows. Project-selected layout; no other periods or painting.', window: 'Two shared sash assemblies, fixed 55 mm outer frame, 6 mm panes, 270 mm projecting sill; this helper does not change sash count or opening angle.', door: 'Left hinge only, three visible hinges, 60 mm jambs, 46 mm leaf; open_angle_deg is required.', cabinet: 'Three shared drawer boxes, 18 mm carcass boards, 100 mm toe space, only the top drawer extends.', sink_counter: 'Countertop and complete sink are one assembly; no supporting cabinet is inferred. Stone finish, stainless sink, faucet and open drain follow the existing recipe.' })[kind] || 'Uses the complete project-authored asset root and its original constructive subparts and finishes.';
+  return ({ traditional_timber:'Single-trough hip-roof dian with open subsidiary eaves and one central double board door. Five bays and four po-zi-ling windows are the original preset. Three- and seven-bay project variants retain the door and add or remove windows in mirrored pairs.', window: 'Two shared sash assemblies, fixed 55 mm outer frame, 6 mm panes, 270 mm projecting sill; this helper does not change sash count or opening angle.', door: 'Left hinge only, three visible hinges, 60 mm jambs, 46 mm leaf; open_angle_deg is required.', cabinet: 'Three shared drawer boxes, 18 mm carcass boards, 100 mm toe space, only the top drawer extends.', sink_counter: 'Countertop and complete sink are one assembly; no supporting cabinet is inferred. Stone finish, stainless sink, faucet and open drain follow the existing recipe.' })[kind] || 'Uses the complete project-authored asset root and its original constructive subparts and finishes.';
 }
 
 function issue(issues, path, code, message, fix, recovery = 'self_correctable') {
@@ -123,9 +123,9 @@ function validatePlacement(value, location, issues, id) {
 }
 
 /** No runtime calls or user-model writes. Context facts are optional preflight evidence, never permission. */
-export function preflightModelAccessibilityTask(task, context = {}) {
+export function preflightModelAccessibilityTask(task, context = {}, priorPreflight) {
   const issues = [], normalized = {};
-  let bundle = null,compilationGap=null;
+  let bundle = null,compilationGap=null, normalizedKey;
   if (!requireObject(task, 'task', issues)) return result();
   unknownKeys(task, ['version', 'kind', 'id', 'units', 'asset_id', 'parameters', 'placement', 'instances',...(task.kind==='traditional_assembly'?['assembly']:[])], 'task', issues);
   if (task.version !== 1) issue(issues, 'task.version', task.version === undefined ? 'MISSING_INPUT' : 'UNSUPPORTED_VERSION', 'Task version must be 1.', 'Set version to 1.');
@@ -173,7 +173,13 @@ export function preflightModelAccessibilityTask(task, context = {}) {
   Object.assign(normalized, { version: 1, kind: task.kind, id: task.id, units: 'mm', recipe_kind: recipeKind, ...(task.kind === 'asset_placement' ? { asset_id: task.asset_id } : {}),...(task.kind==='traditional_assembly'?{assembly:clone(task.assembly)}:{}), parameters, instances: instances.filter(Boolean) });
   if (!issues.length) {
     try {
-      bundle = buildBundle(normalized, context);
+      // A live capability/namespace check follows the offline design preflight.
+      // Reuse its server-generated geometry only for the identical validated brief
+      // and rendering version. Resource, operation and namespace checks still run.
+      const prior = compiledPreflights.get(priorPreflight);
+      normalizedKey = JSON.stringify(normalized);
+      bundle = prior && prior.normalizedKey === normalizedKey && prior.legacy === (context.timberLegacyRendering === true)
+        ? prior.bundle : buildBundle(normalized, context);
       const supported = context.availableOperations ? new Set(context.availableOperations) : null;
       for (const operation of collectOperations(bundle.dsl.operations)) if (supported && !supported.has(operation)) issue(issues, 'task.kind', 'CAPABILITY_UNSUPPORTED', `Current runtime does not declare generated operation ${operation}.`, 'Use a runtime that advertises every required operation.', 'runtime_blocked');
       const estimates = estimateGeometry(bundle.part_graph);
@@ -195,17 +201,17 @@ export function preflightModelAccessibilityTask(task, context = {}) {
     }
   }
   return result();
-  function result() { const report={ kind: 'model_accessibility_preflight', version: MODEL_ACCESSIBILITY_TASK_VERSION, ok: issues.length === 0, issues, ...(compilationGap?{compilation_gap:compilationGap}:{}), normalized: issues.length ? null : normalized, evidence_level: 'preflight_only', execution_started: false, quality_accepted: false, boundaries: clone(BOUNDARIES), remaining_runtime_checks: ['traditional_timber','traditional_assembly'].includes(task?.kind)?['fresh session and atomic creation scope','native major-assembly summary','one overview and visible joint review']:['fresh runtime capability and session binding', 'atomic target/name absence and execution policy', 'actual geometry, collision and required void measurements', 'native resource totals', 'server close views and file save/reopen'], checked: ['declared dimensions and dependencies', 'units, axes and placement', 'references and names supplied in context', 'all generated operation dependencies when supplied', 'conservative expanded geometry estimate'] }; if(bundle&&!issues.length)compiledPreflights.set(report,bundle);return report; }
+  function result() { const report={ kind: 'model_accessibility_preflight', version: MODEL_ACCESSIBILITY_TASK_VERSION, ok: issues.length === 0, issues, ...(compilationGap?{compilation_gap:compilationGap}:{}), normalized: issues.length ? null : normalized, evidence_level: 'preflight_only', execution_started: false, quality_accepted: false, boundaries: clone(BOUNDARIES), remaining_runtime_checks: ['traditional_timber','traditional_assembly'].includes(task?.kind)?['fresh session and atomic creation scope','native major-assembly summary','one overview and visible joint review']:['fresh runtime capability and session binding', 'atomic target/name absence and execution policy', 'actual geometry, collision and required void measurements', 'native resource totals', 'server close views and file save/reopen'], checked: ['declared dimensions and dependencies', 'units, axes and placement', 'references and names supplied in context', 'all generated operation dependencies when supplied', 'conservative expanded geometry estimate'] }; if(bundle&&!issues.length)compiledPreflights.set(report,{bundle,normalizedKey,legacy:context.timberLegacyRendering===true});return report; }
 }
 
 /** Compile only; the existing Gateway retains authorization, task storage, frozen QA and execution. */
-export function compileModelAccessibilityTask(task, context = {}) {
-  const preflight = preflightModelAccessibilityTask(task, context);
+export function compileModelAccessibilityTask(task, context = {}, priorPreflight) {
+  const preflight = preflightModelAccessibilityTask(task, context, priorPreflight);
   if (!preflight.ok) {
     const recovery_class = preflight.issues.some(item => item.recovery_class === 'design_input') ? 'design_input' : preflight.issues.some(item => item.recovery_class === 'runtime_blocked') ? 'runtime_blocked' : 'self_correctable';
     throw new AgentContractError('INVALID_ARGUMENT', 'Common task preflight failed before execution.', { details: { preflight, issues: preflight.issues, recovery_class }, nextAction: { action: 'correct_input', required: preflight.issues.flatMap(item => item.missing_inputs) } });
   }
-  const bundle = compiledPreflights.get(preflight);
+  const bundle = compiledPreflights.get(preflight)?.bundle;
   if(!bundle)throw new AgentContractError('ARTIFACT_INTEGRITY_ERROR','The successful preflight lost its server-compiled bundle.');
   return { intent: 'create_model', inputs: { code: JSON.stringify(bundle.dsl), detail_spec: bundle.detail_spec, views: bundle.views }, bundle, preflight };
 }

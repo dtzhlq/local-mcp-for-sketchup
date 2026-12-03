@@ -527,7 +527,7 @@ function challengeDetailPage(challenge, decision, csrf) {
         <div><dt>影响实例</dt><dd>${escapeHtml(String(context.affected_instance_count ?? '未提供'))}</dd></div>
       </dl>
     </section>
-    <section class="panel"><h2>操作范围</h2><ol class="operation-list">${operations.map((entry) => `<li><code>${escapeHtml(entry.op)}</code>${entry.destructive ? '<span class="danger-label">破坏性</span>' : ''}${entry.topology ? '<span class="topology-label">拓扑</span>' : ''}${operationBindingDetails(entry)}</li>`).join('')}</ol></section>
+    <section class="panel"><h2>操作范围</h2><ol class="operation-list">${operations.map((entry) => `<li><code>${escapeHtml(entry.op)}</code>${entry.destructive ? '<span class="danger-label">破坏性</span>' : ''}${entry.topology ? '<span class="topology-label">拓扑</span>' : ''}${operationBindingDetails(entry)}${nativeProcedureBindingDetails(entry)}</li>`).join('')}</ol></section>
     ${geometryValidationSection(context.geometry_validation)}
     <section class="panel"><h2>目标对象</h2>${targets.length ? `<ul class="target-list">${targets.map((target) => `<li><strong>${escapeHtml(target.name || target.kind || '未命名对象')}</strong><code>${escapeHtml(target.entity_path || target.target_id || target.instance_id || 'opaque target')}</code><span>${escapeHtml(target.instance_policy || target.edit_scope || '')}</span></li>`).join('')}</ul>` : '<p class="empty">目标由计划 hash 绑定；当前没有额外可读摘要。</p>'}</section>
     ${context.execution ? `<section class="panel"><h2>保存与截图</h2><dl class="binding-grid"><div><dt>保存副本</dt><dd>${context.execution.save_model ? '是' : '否'}</dd></div><div><dt>保存基路径</dt><dd><code>${escapeHtml(context.execution.save_path || '由服务端生成')}</code></dd></div><div><dt>实际版本文件</dt><dd><code>${escapeHtml(context.execution.final_save_path || '由服务端生成')}</code></dd></div><div><dt>覆盖已有文件</dt><dd>${context.execution.overwrite_existing === false ? '禁止' : '未声明'}</dd></div><div><dt>执行后截图</dt><dd>${context.execution.capture_view ? '是' : '否'}</dd></div></dl></section>` : ''}
@@ -562,6 +562,29 @@ function operationBindingDetails(entry = {}) {
   if (typeof entry.keep_originals === 'boolean') details.push(`keep_originals=${entry.keep_originals}`);
   if (typeof entry.keep_tools === 'boolean') details.push(`keep_tools=${entry.keep_tools}`);
   return details.length ? `<small><code>${escapeHtml(details.join(' · '))}</code></small>` : '';
+}
+
+function nativeProcedureBindingDetails(entry = {}) {
+  const native = entry.native_procedure;
+  if (!native || typeof native !== 'object' || Array.isArray(native)) return '';
+  const before = native.parameters_before;
+  const patch = native.parameters;
+  const patchLabel = entry.op === 'native_procedure_attach'
+    ? '冻结的初始参数（未列出的参数使用原生默认值）'
+    : '冻结的参数修改（未列出的参数保持不变）';
+  const changes = patch && typeof patch === 'object' && !Array.isArray(patch)
+    ? Object.entries(patch).map(([key, value]) => {
+      const previous = before && typeof before === 'object' && Object.hasOwn(before, key)
+        ? JSON.stringify(before[key]) : '未设置';
+      const unit = Object.hasOwn(native.parameter_units || {}, key) ? native.parameter_units[key] : '';
+      return `<li><code>${escapeHtml(key)}: ${escapeHtml(previous)} → ${escapeHtml(JSON.stringify(value))}</code>${unit ? ' ' + escapeHtml(unit) : ''}</li>`;
+    }).join('') : '';
+  return `<div class="native-procedure-binding">
+    <p><strong>原生程序参数</strong> · 类型 <code>${escapeHtml(native.procedure_type || '未提供')}</code> · 实例范围 <code>${escapeHtml(native.instance_policy || '未提供')}</code>${native.length_units ? ` · 长度单位 <code>${escapeHtml(native.length_units)}</code>` : ''}</p>
+    <p>操作前参数</p><pre><code>${escapeHtml(JSON.stringify(before ?? null, null, 2))}</code></pre>
+    ${native.affected_paths ? `<p>影响的实例</p><pre>${escapeHtml(JSON.stringify(native.affected_paths))}</pre>` : ''}
+    ${native.retain ? `<p>解除程序并保留${native.retain === 'input' ? '输入' : '生成结果'}。</p>` : native.controls ? `<p>替换指定控制几何（毫米）</p><pre>${escapeHtml(JSON.stringify(native.controls))}</pre>` : patch === null ? '<p>使用当前输入重新计算。</p>' : `<p>${patchLabel}</p><pre><code>${escapeHtml(JSON.stringify(patch ?? null, null, 2))}</code></pre>${changes ? `<ul>${changes}</ul>` : ''}`}
+  </div>`;
 }
 
 function decisionForms(challenge, csrf) {

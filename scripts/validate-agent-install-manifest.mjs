@@ -33,31 +33,34 @@ export async function validateAgentInstallManifest(manifest, {
 
   const platformIds = (manifest?.platforms || []).map((platform) => platform.id);
   if (new Set(platformIds).size !== platformIds.length) errors.push('platform ids must be unique');
-  for (const expected of ['darwin-arm64-sketchup-2026']) {
-    if (!platformIds.includes(expected)) errors.push(`missing required platform ${expected}`);
+  const desktopPolicy = manifest?.acceptance?.validation_policy === 'desktop-native.v1';
+  const [major, minor, patch] = String(manifest?.product?.version || '').split('.').map(Number);
+  if (desktopPolicy && !(major > 0 || minor > 4 || (minor === 4 && patch > 2))) {
+    errors.push('desktop-native.v1 is reserved for versions after 0.4.2');
   }
-  if (platformIds.some((id) => id !== 'darwin-arm64-sketchup-2026')) {
-    errors.push('Intel macOS is outside the first-release scope');
+  const allowedTargets = ['darwin-arm64-sketchup-2026'];
+  if (desktopPolicy) allowedTargets.push('darwin-arm64-sketchup-2027');
+  if (!desktopPolicy && !platformIds.includes('darwin-arm64-sketchup-2026')) {
+    errors.push('missing required platform darwin-arm64-sketchup-2026');
   }
+  if (platformIds.some(id => !allowedTargets.includes(id))) {
+    errors.push('platform is outside the selected stable release policy');
+  }
+  const macNode = {
+    os: 'darwin',
+    arch: 'arm64',
+    node_url: 'https://nodejs.org/dist/v24.18.0/node-v24.18.0-darwin-arm64.tar.gz',
+    node_sha256: 'e1a97e14c99c803e96c7339403282ea05a499c32f8d83defe9ef5ec66f979ed1'
+  };
   const expectedPlatforms = {
-    'darwin-arm64-sketchup-2026': {
-      os: 'darwin',
-      arch: 'arm64',
-      node_url: 'https://nodejs.org/dist/v24.18.0/node-v24.18.0-darwin-arm64.tar.gz',
-      node_sha256: 'e1a97e14c99c803e96c7339403282ea05a499c32f8d83defe9ef5ec66f979ed1'
-    },
-    'win32-x64-sketchup-2026': {
-      os: 'win32',
-      arch: 'x64',
-      node_url: 'https://nodejs.org/dist/v24.18.0/node-v24.18.0-win-x64.zip',
-      node_sha256: '0ae68406b42d7725661da979b1403ec9926da205c6770827f33aac9d8f26e821'
-    }
+    'darwin-arm64-sketchup-2026': { ...macNode, year: 2026 },
+    'darwin-arm64-sketchup-2027': { ...macNode, year: 2027 }
   };
   for (const platform of manifest?.platforms || []) {
     const expected = expectedPlatforms[platform.id];
     if (!expected) continue;
-    if (platform.os !== expected.os || platform.arch !== expected.arch) {
-      errors.push(`${platform.id} os/arch mapping is invalid`);
+    if (platform.os !== expected.os || platform.arch !== expected.arch || platform.sketchup_major !== expected.year) {
+      errors.push(`${platform.id} OS/architecture/SketchUp year mapping is invalid`);
     }
     if (platform.bundled_node?.archive_url !== expected.node_url ||
         platform.bundled_node?.archive_sha256 !== expected.node_sha256) {
@@ -132,9 +135,9 @@ export async function validateAgentInstallManifest(manifest, {
       };
       const minimalVersion = minimalVersions[manifest.acceptance?.validation_policy];
       for (const booleanField of [
-        'live_sketchup_2026',
+        `live_sketchup_${expectedPlatforms[acceptance.id]?.year ?? 2026}`,
         'signed_rbz_loaded',
-        ...(minimalVersion ? ['native_create_edit_view_verified', 'target_scope_verified', 'signed_payload_verified'] : ['save_close_reopen_verified', 'offline_after_install_verified'])
+        ...((minimalVersion || desktopPolicy) ? ['native_create_edit_view_verified', 'target_scope_verified', 'signed_payload_verified'] : ['save_close_reopen_verified', 'offline_after_install_verified'])
       ]) {
         if (acceptance[booleanField] !== true) {
           errors.push(`${acceptance.id}.${booleanField} must be true`);

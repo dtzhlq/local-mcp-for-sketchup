@@ -18,7 +18,7 @@ const [packageJson, packageLock, publicPackageJson, publicPackageLock, installTe
   fs.readFile(path.join(repoRoot, 'sketchup_plugin', 'alma_sketchup_mcp.rb'), 'utf8')
 ]);
 
-assert.equal(PRODUCT_VERSION, '0.4.2');
+assert.equal(PRODUCT_VERSION, '0.5.0');
 for (const packageMetadata of [packageJson, publicPackageJson]) {
   assert.equal(packageMetadata.version, PRODUCT_VERSION);
 }
@@ -30,7 +30,7 @@ for (const lockfile of [packageLock, publicPackageLock]) {
 }
 assert.equal(installTemplate.product.version, PRODUCT_VERSION);
 assert.equal(installTemplate.source.tag, `v${PRODUCT_VERSION}`);
-assert.equal(installTemplate.acceptance.validation_policy, 'workflow-v042-minimal.v1');
+assert.equal(installTemplate.acceptance.validation_policy, 'desktop-native.v1');
 assert.ok(installTemplate.manifest_delivery.immutable_url.includes(`/v${PRODUCT_VERSION}/`));
 for (const platform of installTemplate.platforms) {
   assert.equal(platform.service_bundle.file_name, `${packageJson.name}-${PRODUCT_VERSION}-${platform.os}-${platform.arch}.tar.gz`);
@@ -51,7 +51,7 @@ assert.deepEqual(
   uniqueRubyConstant(pluginSource, 'CAPABILITY_MANIFEST_VERSION'),
   [CAPABILITY_MANIFEST_VERSION]
 );
-assert.equal(RUNTIME_CAPABILITY_VERSION, '0.4.2-workflows.1');
+assert.equal(RUNTIME_CAPABILITY_VERSION, '0.5.0-desktop.1');
 assert.equal(CAPABILITY_MANIFEST_VERSION, '2026-09-modeling-uplift-alpha.1');
 
 process.stdout.write(`${JSON.stringify({

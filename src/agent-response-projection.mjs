@@ -247,7 +247,7 @@ export async function presentAgentResultEnvelope({ envelope, task, taskStore } =
   throw new AgentContractError('INTERNAL_ERROR', 'The server could not create a bounded Agent response projection.');
 }
 
-export function projectCapabilityValue(value, policy, omissions = { local_paths: 0, visual_payloads: 0 }, key = '') {
+export function projectCapabilityValue(value, policy, omissions = { local_paths: 0, visual_payloads: 0 }, key = '', bayEditRow = false) {
   // Raw visual payloads are not necessarily strings. Pixel arrays and parsed
   // byte objects must follow the same no-vision policy as base64 strings.
   if (!policy.effective_capabilities.vision
@@ -272,14 +272,15 @@ export function projectCapabilityValue(value, policy, omissions = { local_paths:
     // Detailed-model occurrence chains contain model IDs, not local files.
     // Preserve only a complete chain of conservative IDs; never partially
     // shorten a malformed chain into a different editable target.
-    if (!policy.effective_capabilities.local_files && ['instance_path', 'persistent_path'].includes(key)) {
+    const bayMemberChain = bayEditRow && (key === 'path' || key === 'to');
+    if (!policy.effective_capabilities.local_files && (bayMemberChain || ['instance_path', 'persistent_path'].includes(key))) {
       if (value.every(item => typeof item === 'string'
-        && (/^[A-Za-z0-9_-]+$/.test(item) || isModelEntityPath(item)))) return [...value];
+        && (/^[A-Za-z0-9_-]+$/.test(item) || (!bayMemberChain && isModelEntityPath(item))))) return [...value];
       omissions.local_paths += 1;
       return [];
     }
     return value
-      .map((item) => projectCapabilityValue(item, policy, omissions, key))
+      .map((item) => projectCapabilityValue(item, policy, omissions, key, bayEditRow))
       .filter((item) => item !== undefined);
   }
   if (!value || typeof value !== 'object') return value;
@@ -293,7 +294,11 @@ export function projectCapabilityValue(value, policy, omissions = { local_paths:
       omissions.visual_payloads += 1;
       continue;
     }
-    const projected = projectCapabilityValue(childValue, policy, omissions, childKey);
+    // A bay preview uses authored part IDs in its source and destination chains.
+    // Preserve them only in the typed rows where these chains identify members.
+    const bayRowField = (key === 'yf_bay_change' && ['observed_edits', 'retained', 'resolved', 'conflicts'].includes(childKey))
+      || (bayEditRow && (childKey === 'path' || childKey === 'to'));
+    const projected = projectCapabilityValue(childValue, policy, omissions, childKey, bayRowField);
     if (projected !== undefined) result[childKey] = projected;
   }
   if (visualObject && Object.keys(result).length === 0) {
@@ -423,9 +428,31 @@ function presentationSummary(policy, omissions, { projected, fullResultArtifact 
   };
 }
 
+function compactTimberSelection(source, handle, minimal = false) {
+  return {kind:source.kind,selection_count:source.selection_count,convertible_count:source.convertible_count,
+    execution_started:false,next_step:source.next_step,full_result_artifact:handle,
+    selections:source.selections.slice(0,minimal?1:4).map(row=>({entity_path:row.entity_path,convertible:row.convertible,
+      ...(row.reason?{reason:row.reason}:{}),candidates:row.candidates.slice(0,minimal?1:4).map(candidate=>({
+        part_id:candidate.part_id,entity_path:candidate.entity_path,convertible:candidate.convertible,
+        ...(candidate.reason?{reason:candidate.reason}:{}),...(candidate.reviewed_inputs?{reviewed_inputs:candidate.reviewed_inputs}:{})}))}))};
+}
+
+function compactNativeProcedures(source,handle,minimal=false) {
+  const catalog=source.native_procedures||{}, families=catalog.registered_families||[];
+  return {kind:source.kind,topic:source.topic,...(source.timber_selection_preview?{timber_selection_preview:source.timber_selection_preview}:{}),api_available:catalog.api_available===true,
+    supported_types:(catalog.supported_types||[]).slice(0,16),registered_family_count:families.length,
+    ...(minimal?{timber_bay_creation_available:Boolean(source.timber_bay_creation),yf_dian_creation_available:Boolean(source.yf_dian_creation)}:{
+      ...(source.yf_dian_creation?{yf_dian_creation:source.yf_dian_creation}:{}),
+      registered_families:families.slice(0,8).map(f=>({id:f.id,version:f.version,...(f.name?{name:f.name}:{})})),
+      ...(source.timber_bay_creation?{timber_bay_creation:source.timber_bay_creation,timber_upgrade:source.timber_upgrade}:{})}),
+    full_result_artifact:handle};
+}
+
 function compactAgentPayload(payload, fullResultHandle) {
   const source = payload && typeof payload === 'object' ? payload : {};
   if (source.kind === 'image_structure') return { kind: source.kind, goal: source.goal, source_understanding: source.source_understanding, source_image_model: source.source_image_model, plan_hash: source.plan_hash, instance_count: source.instance_count, goal_gaps: source.goal_gaps, complete_model_delivered: false, full_result_artifact: fullResultHandle };
+  if (source.kind === 'native_timber_selection_preview') return compactTimberSelection(source,fullResultHandle);
+  if (source.topic === 'native_procedures') return compactNativeProcedures(source,fullResultHandle);
   if (source.kind === 'parameter_source_discovery') return compactParameterSources(source, fullResultHandle);
   if (source.topic === 'workflows') return compactWorkflow(source, fullResultHandle);
   if (source.kind === 'model_accessibility_discovery' && source.topic === 'start') return compactFirstUse(source);
@@ -624,6 +651,8 @@ function compactAgentPayload(payload, fullResultHandle) {
 function minimalAgentPayload(payload, fullResultHandle) {
   const source = payload && typeof payload === 'object' ? payload : {};
   if (source.kind === 'image_structure') return { kind: source.kind, goal: source.goal, source_understanding: source.source_understanding, source_image_model: source.source_image_model, plan_hash: source.plan_hash, instance_count: source.instance_count, goal_gaps: source.goal_gaps, complete_model_delivered: false, full_result_artifact: fullResultHandle };
+  if (source.kind === 'native_timber_selection_preview') return compactTimberSelection(source,fullResultHandle,true);
+  if (source.topic === 'native_procedures') return compactNativeProcedures(source,fullResultHandle,true);
   if (source.kind === 'parameter_source_discovery') return compactParameterSources(source, fullResultHandle, true);
   if (source.topic === 'workflows') return compactWorkflow(source, fullResultHandle, true);
   if (source.kind === 'model_accessibility_discovery' && source.topic === 'start') return compactFirstUse(source, true);

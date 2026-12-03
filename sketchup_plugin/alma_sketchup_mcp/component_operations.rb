@@ -5,6 +5,7 @@ module AlmaSketchupMCP
 
   def add_component_definition(model, operation)
     name = operation.fetch('name')
+    raise 'YF hall creation requires a fresh definition' if operation.key?('native_yf_dian') && model.definitions[name]
     definition = model.definitions[name] || model.definitions.add(name)
     definition.entities.clear!
     previous_identity_index = @definition_creation_identity_index
@@ -18,6 +19,14 @@ module AlmaSketchupMCP
       raise "#{name}.operations must be an array" unless operations.is_a?(Array)
 
       operations.each { |child_operation| apply_component_definition_operation(definition.entities, child_operation, name) }
+      if operation.key?('native_yf_dian')
+        raise 'YF native procedures require SketchUp 2027' unless defined?(YfDianProcedures)
+        YfDianProcedures.attach_hall!(definition, operation.fetch('native_yf_dian'), operation.fetch('native_timber_materials', {}))
+      end
+      if operation.key?('native_timber_assembly')
+        raise 'Generic timber Procedures require SketchUp 2027' unless defined?(TimberGenericProcedures)
+        TimberGenericProcedures.initialize_root!(definition, operation.fetch('native_timber_assembly'), operation.fetch('native_timber_materials', {}), fresh:true)
+      end
       return
     end
 

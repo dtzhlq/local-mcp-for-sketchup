@@ -21,6 +21,16 @@ end
 class ScopedRecursiveIndexTest < Minitest::Test
   Definition = Struct.new(:persistent_id, :name, :entities)
   Model = Struct.new(:entities)
+  def test_nested_sharing_multiplicities_and_cycle_closing_occurrences
+    leaf = Definition.new(30, 'leaf', [])
+    shared = Definition.new(20, 'shared', [Sketchup::ComponentInstance.new(4, leaf), Sketchup::ComponentInstance.new(5, leaf)])
+    root = Definition.new(10, 'root', [Sketchup::ComponentInstance.new(1, shared), Sketchup::ComponentInstance.new(2, shared)])
+    model = Model.new([Sketchup::ComponentInstance.new(3, root), Sketchup::ComponentInstance.new(6, shared)])
+    assert_equal({'10'=>1, '20'=>3, '30'=>6}, AlmaSketchupMCP.definition_occurrence_counts(model))
+    leaf.entities << Sketchup::ComponentInstance.new(7, shared)
+    assert_equal({'10'=>1, '20'=>9, '30'=>6}, AlmaSketchupMCP.definition_occurrence_counts(model))
+  end
+
   def test_scoped_index_omits_only_unselected_descendants_and_counts_truncation
     small = Sketchup::ComponentInstance.new(1, Definition.new(10, 'small', [Sketchup::Edge.new(11), Sketchup::Edge.new(12)]))
     large = Sketchup::ComponentInstance.new(2, Definition.new(20, 'large', (100..1099).map { |id| Sketchup::Edge.new(id) }))
@@ -46,6 +56,11 @@ class ScopedRecursiveIndexTest < Minitest::Test
     assert_equal ['pid:1','pid:1.3','pid:1.3.6','pid:2','pid:4'], report['entries'].map { |e| e['entity_path'] }
     assert_equal 5, report['total_seen']
     refute report['truncated']
+    focused=AlmaSketchupMCP.recursive_entity_index(model,10,roots:['pid:1'],assembly_projection:true,
+      focus_paths:['pid:1.3.6.5'])
+    assert_equal ['pid:1','pid:1.3','pid:1.3.6','pid:1.3.6.5','pid:2','pid:4'],focused['entries'].map { |row| row['entity_path'] }
+    refute focused['truncated']
+
   end
 
 end

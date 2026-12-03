@@ -126,5 +126,17 @@ Sketchup.active_model = reopened_first
 observer = AlmaSketchupMCP.install_document_activation_observer
 assert_truthy(observer.is_a?(AlmaSketchupMCP::DocumentActivationObserver), 'document activation observer must install')
 assert_equal(observer, Sketchup.observer, 'observer must register with Sketchup')
+AlmaSketchupMCP.instance_variable_set(:@queue_request_model, reopened_first)
+observer.onCloseModel(reopened_first)
+Sketchup.active_model = second
+assert_equal(nil, AlmaSketchupMCP.queue_active_model, 'closing a latched model must not redirect a request to the next tab')
+AlmaSketchupMCP.instance_variable_set(:@queue_request_model, nil)
+assert_equal(second, AlmaSketchupMCP.queue_active_model, 'the next request follows the active tab')
+Sketchup.active_model = nil
+assert_equal(nil, AlmaSketchupMCP.queue_active_model, 'no active tab must not reuse a stale observer hint')
+AlmaSketchupMCP.instance_variable_set(:@queue_request_no_document, true)
+Sketchup.active_model = first
+assert_equal(nil, AlmaSketchupMCP.queue_active_model, 'opening a tab after an unbound request starts must not retarget it')
+AlmaSketchupMCP.instance_variable_set(:@queue_request_no_document, false)
 
 puts JSON.generate({ ok: true, tests: 14, persistence: true, isolation: true, observer_routing: true, mdi_reconciliation: true, request_latching: true, page_truth: true })

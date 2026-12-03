@@ -98,18 +98,18 @@ const WORKFLOWS = [
   },
   {
     task: 'native_pbr', task_number: 12, title: '原生 PBR 与真实纹理尺度', support: 'guided_native_appearance_review',
-    semantics: 'apply_native_appearance 为唯一根对象创建专用预设材质，对全部明确直接面写原生通道和 UV。毫米重复尺寸，rotation 为绕面法向角度；共享定义拒绝自动扩散。',
-    required_design_inputs: ['唯一目标 target、预设 preset、texture_size_mm:[宽,高]、rotation。', '主机已配置许可/哈希明确的材质目录与真实 .style。'],
+    semantics: 'apply_native_appearance 为唯一根对象创建专用材质，对明确的直接面写原生通道和 UV。可选主机预设 preset，或用 pbr_package 引用主机已暂存的贴图包 ID。后者必须传精确根路径 pid:…，保留当前显示设置。毫米重复尺寸，rotation 为绕面法向角度。共享定义需先单独隔离。',
+    required_design_inputs: ['唯一目标 target、texture_size_mm:[宽,高]、rotation。', 'preset 和 pbr_package 二选一。预设使用主机材质目录与 .style，贴图包使用主机暂存目录与当前显示。'],
     entry_kind: 'capability_probe', entry: capabilityProbe,
     prepare_example: { tool: 'start_agent_task', arguments: { intent: 'apply_native_appearance', instruction: '只给 P 应用木材，保持其他对象；准备原生回读、近景与独立 SKP。', idempotency_key: 'pbr-P-wood-750-v1', inputs: { runtime: 'queue', appearance: { kind: 'native_pbr', target: 'P', preset: 'wood', texture_size_mm: [750, 750], rotation: 30 } } } },
     execution_route: { tools: [toolContract('start_agent_task', ['intent', 'instruction', 'idempotency_key', 'inputs']), toolContract('submit_agent_task_input', ['task_id', 'idempotency_key', 'input']), toolContract('resume_agent_task', ['task_id'])],
-      steps: ['start 返回具体受审计划；示例要求 P 已真实存在。', '本地主机批准后重新 discover/connect；向原 task_id submit input:{connection_task_id}，保留稳定幂等键。', '成功路径原生回读、严格恢复截图、保存服务器唯一新 SKP；unknown 只 resume，禁止重放。'], operations: [
+      steps: ['start 返回具体受审计划；示例要求 P 已真实存在。', '本地主机批准后重新 discover/connect；向原 task_id submit input:{connection_task_id}，保留稳定幂等键。', '核验原生读回后另存唯一 SKP。预设在保存前取近景并恢复视图，暂存包按当前镜头保存。结果未知时用 resume 查询。'], operations: [
       operation('material', ['name', 'workflow', 'texture', 'pbr']),
       operation('set_material', ['entity_path', 'material', 'instance_policy']),
       operation('style_load', ['name', 'path', 'activate']),
       operation('texture_transform', ['entity_path', 'material', 'projection', 'texture_size_mm', 'rotation', 'side', 'face_selector'])],
       workflow_value: 'pbr_metallic_roughness' },
-    verification: ['读取实际 native getter 与 face UV；近景检查方向、尺度和通道效果后保存交付。仅明确要求时做重开复核。'],
+    verification: ['核对原生材质通道与逐面 UV。暂存包保存后在副本中用近景检查方向、尺度和质感。需要时关闭并重开复核。'],
     limits: ['执行仍需服务端批准和新鲜 Session Contract；不能由模型提交 approval_token。', '真实贴图/PBR getter/UV 不符即失败；纹理及来源哈希执行前后复核。', '.style 文件名不证明 Photoreal；原生显示与视觉审查、冷重开仍待实际验证。capture_current_display:true 仅保存已启用的当前显示。']
   },
   {
@@ -256,8 +256,10 @@ export function getModelAccessibilityWorkflowGuide({ task } = {}) {
     limits: (name === 'edit_single' ? 'One target; peers unchanged. ' : 'All explicit shared-definition instances; no partial/nested scope. ') + 'changes and structure_change are exclusive. No scaling or stale/manual-diverged baseline. After reopen add saved_delivery_task_id. Reverify creation_task_id+parameter_task_id.' };
   if (['native_pbr', 'native_hdr'].includes(name)) return { ...common, support: 'guided_native_appearance_review', next_call: connection,
     call_template: template('apply_native_appearance', { appearance: name === 'native_pbr' ? { kind: name, target: 'actual-root-id', preset: 'wood', texture_size_mm: [750, 750], rotation: 30 } : { kind: name, environment: 'studio', rotation: 30, intensity: 1, scene_name: 'new-review-scene' } }),
-    next_step: 'Prepare, obtain host review, reconnect, submit same task input:{connection_task_id} with stable key. Review the closeup, deliver saved artifacts and stop. Only on explicit user request use reopen_delivered_model. Resume uncertainty; never replay writes.',
-    limits: (name === 'native_pbr' ? 'Unique unshared root; mm repeat size and face-normal degrees. ' : 'New scene only; preserve camera; intensity sets both exposures (0..10). ') + 'Host licensed SHA catalog and actual .style required. Native getter/UV or environment readback, capture restoration and unique SKP save are checked. Visual quality/cold reopen remain unaccepted.' };
+    next_step: 'Prepare, obtain host review, reconnect and submit the same task with input.connection_task_id and a stable key. Inspect native readback and the saved view. Resume after an uncertain result. Reopen a delivery on request.',
+    limits: name === 'native_pbr'
+      ? 'One unshared root. Use preset with the host catalog and style, or replace preset with pbr_package (staged ID) and target the exact root pid:<number>. The package preserves the current view and style. Set repeat size in mm and rotation about the face normal. Isolate shared definitions before targeting one instance.'
+      : 'Use a licensed host environment and style. A new scene preserves the camera. Intensity sets sky and reflection exposure (0..10). The skybox and reflections are enabled with independent sun. Set capture_current_display:true to bind the current rendering options to the scene style.' };
   if (name === 'save_reopen_resume') return { ...common, support: 'guided_saved_document_lifecycle', next_call: connection,
     call_template: template('deliver_model', { source_task_id: 'actual-quality-passed-task-id' }),
     next_step: 'Add inputs.connection_task_id and start. After a successful save, deliver and stop. Only when the user explicitly requests close/reopen validation, reconnect and start reopen_delivered_model with inputs:{runtime:"queue",saved_delivery_task_id:<saved task_id>,connection_task_id:<fresh connect>} and a stable key. Already saved appearance skips deliver. Uncertainty/pending activation: resume same task only.',

@@ -66,6 +66,30 @@ module AlmaSketchupMCP
     }
   end
 
+  # Some 2027 generated output instances have a valid persistent_id_path which
+  # Model#instance_path_from_pid_path cannot restore. For a read, walk the
+  # visible output collections and match every ancestor's exact persistent ID.
+  def geometry_read_instance_path(model, pid_path)
+    begin
+      path = model.instance_path_from_pid_path(pid_path)
+      return path if path&.valid?
+    rescue ArgumentError
+      # Continue with the actual output hierarchy in this document.
+    end
+    entities = model.entities
+    chain = []
+    pid_path.split('.').each do |segment|
+      entity = entities.find do |item|
+        (item.is_a?(Sketchup::Group) || item.is_a?(Sketchup::ComponentInstance)) && item.persistent_id.to_s == segment
+      end
+      return nil unless entity
+      chain << entity
+      entities = entity.definition.entities
+    end
+    path = Sketchup::InstancePath.new(chain)
+    path if path.valid? && path.persistent_id_path == pid_path
+  end
+
   def query_model_geometry(params = {})
     model = active_model_required('query_model_geometry')
     revision = session_model_revision_report(model)
@@ -98,7 +122,7 @@ module AlmaSketchupMCP
         walk.call(model.entities, [], Geom::Transformation.new, nil, 0)
       else
         raise 'Geometry target must be a canonical pid path' unless root.to_s.match?(/\Apid:[1-9]\d*(?:\.[1-9]\d*)*\z/)
-        instance_path = model.instance_path_from_pid_path(root.delete_prefix('pid:'))
+        instance_path = geometry_read_instance_path(model, root.delete_prefix('pid:'))
         raise "Geometry target not found: #{root}" unless instance_path&.valid?
         target = instance_path.to_a.last
         raise 'Geometry context target must be a group or component instance' unless target.respond_to?(:definition)

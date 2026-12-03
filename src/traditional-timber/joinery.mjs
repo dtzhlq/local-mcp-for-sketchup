@@ -38,6 +38,12 @@ export function boardDoor(b,key,heightChi,chi){
 export function poZiLingWindow(b,key,widthChi,chi){
   const d=poZiLingDimensions(widthChi),H=d.heightChi*chi,W=widthChi*chi,J=d.jambWidthChi*chi;
   const barWidth=d.mullionWidthChi*chi,barDepth=d.mullionDepthChi*chi,outerH=d.outerHeightChi*chi;
+  const {bars} = b.memberDimensions(key,{bars:d.count});
+  if (!Number.isInteger(bars) || bars < 1 || bars > 128 || (bars > 1 && bars*barWidth >= W-2*J))
+    throw new Error('The requested lattice bars must fit between both window jambs');
+  const firstX = bars === 1 ? 0 : -W/2+J+barWidth/2;
+  let spacing = barWidth+.1*chi;
+  if (bars !== d.count && bars > 1) spacing = (W-2*J-barWidth)/(bars-1);
   return b.group(key,()=>{
     const c=[], box=(name,o,size,role)=>c.push(b.box(`${key}-${name}`,o,size,role,'Detail_Oak','YF6:7b–8b'));
     for(const sign of [-1,1])box(`jamb-${sign}`,[sign<0?-W/2:W/2-J,-.025*H,0],[J,.05*H,outerH],'window_jamb');
@@ -51,7 +57,7 @@ export function poZiLingWindow(b,key,widthChi,chi){
     const z0=clearBottom-d.embedChi*chi,z1=clearTop+d.embedChi*chi;
     const section=[[-barWidth/2,0],[barWidth/2,0],[0,-barDepth]];
     const ref=b.mesh(`${key}-triangular-mullion`,ringsMesh([z0,z1].map(z=>section.map(([x,y])=>[x,y,z]))),'po_zi_ling','Detail_Oak','YF6:diagonally split square; triangular section');
-    for(let i=0;i<d.count;i++)c.push(b.at(ref,`${key}-mullion-${i}`,[-W/2+J+barWidth/2+i*(barWidth+.1*chi),0,0]));
+    for(let i=0;i<bars;i++)c.push(b.at(ref,`${key}-mullion-${i}`,[firstX+i*spacing,0,0]));
     return c;
   },'po_zi_ling_window');
 }
@@ -64,17 +70,18 @@ export function buildEnclosure(b,p,u,l){
     if(x1>x0&&z1>z0)c.push(b.box(key,[x0,y-wallDepth/2,z0],[x1-x0,wallDepth,z1-z0],'plain_infill','Detail_Plaster','selected project enclosure layout'));
   };
   const jambAddition=.07*doorH,doorWidth=.9*doorH+2*jambAddition;
-  for(let i=0;i<5;i++){
+  for(const [i,bayId] of l.bayIds.entries()){
+    const middle=bayId===l.middleBayId;
     const a=l.grid[i]+21.75*u.fen,d=l.grid[i+1]-21.75*u.fen,center=(a+d)/2;
-    const w=i===2?doorWidth:p.window_width_chi*C;
-    const top=doorH*1.08,bottom=i===2?0:top-window.outerHeightChi*C;
+    const w=middle?doorWidth:p.window_width_chi*C;
+    const top=doorH*1.08,bottom=middle?0:top-window.outerHeightChi*C;
     if(bottom<0||w>d-a)throw new Error('Selected front opening does not fit its chosen bay');
-    c.push(b.at(i===2?door:win,`front-opening-${i}`,[center,front,bottom]));
-    infill(`front-left-${i}`,a,center-w/2,0,l.height-30*u.fen);
-    infill(`front-right-${i}`,center+w/2,d,0,l.height-30*u.fen);
-    infill(`front-top-${i}`,center-w/2,center+w/2,top,l.height-30*u.fen);
-    if(i!==2)infill(`front-apron-${i}`,center-w/2,center+w/2,0,bottom);
-    infill(`rear-infill-${i}`,a,d,0,l.height-30*u.fen,l.depth/2);
+    c.push(b.at(middle?door:win,`front-opening-${bayId}`,[center,front,bottom]));
+    infill(`front-left-${bayId}`,a,center-w/2,0,l.height-30*u.fen);
+    infill(`front-right-${bayId}`,center+w/2,d,0,l.height-30*u.fen);
+    infill(`front-top-${bayId}`,center-w/2,center+w/2,top,l.height-30*u.fen);
+    if(!middle)infill(`front-apron-${bayId}`,center-w/2,center+w/2,0,bottom);
+    infill(`rear-infill-${bayId}`,a,d,0,l.height-30*u.fen,l.depth/2);
   }
   for(const sign of [-1,1])c.push(b.box(`side-infill-${sign}`,[sign*l.width/2-wallDepth/2,-l.depth/2,0],[wallDepth,l.depth,l.height-30*u.fen],'plain_infill','Detail_Plaster','selected project layout; gallery remains open'));
   return b.group('enclosure',()=>c,'door_window_enclosure');

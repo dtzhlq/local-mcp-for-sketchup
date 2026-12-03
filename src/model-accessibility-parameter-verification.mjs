@@ -6,6 +6,30 @@ import { adoptParameterRoots } from './model-accessibility-scoped-readback.mjs';
 import { assertDefinitionParameterSourceUnchanged } from './model-accessibility-parameter-edit.mjs';
 import { compileCurrentTraditionalParameterVerification } from './traditional-timber/parameter-verification-spec.mjs';
 
+// A scalar edit can replace a definition with newly scoped entity IDs while
+// retaining the original requirements. Resolve each frozen path through the
+// selected root's committed identity map, including reassigned shared copies.
+export function bindCurrentVerificationPaths(creation, record, graph, views = []) {
+  const paths = { ...creation.occurrence_path_map };
+  const spec = creation.frozen_spec.specification;
+  const required = [...(spec.required_parts || []), ...(spec.required_voids || []), ...views]
+    .map(item => item.instance_path);
+  for (const joint of spec.native_joint_checks || []) required.push(joint.first_instance_path, joint.second_instance_path);
+  const bindings = new Map(record.entries.filter(entry => entry.identity_map && entry.target?.entity_path)
+    .map(entry => [entry.logical_instance_id, entry]));
+  for (const logical of required) {
+    if (!Array.isArray(logical) || !logical.length) continue;
+    const entry = bindings.get(logical[0]);
+    if (!entry) continue;
+    const root = graph.nodes.find(node => node.node_type === 'occurrence' && !node.parent_id && node.entity_path === entry.target.entity_path);
+    if (!root) throw new AgentContractError('MODEL_REVISION_INCOMPLETE', 'A verification root is missing from the committed parameter source.');
+    const mapped = logical.map((part, index) => index === 0 ? String(root.reference || root.persistent_id)
+      : entry.identity_map[part] || creation.identity_map?.[part] || part);
+    for (let depth = 1; depth <= logical.length; depth++) paths[JSON.stringify(logical.slice(0, depth))] = mapped.slice(0, depth);
+  }
+  return paths;
+}
+
 // A new task verifies server-owned requirements. Topology histories recompile
 // every root's current trusted source; the original creation proof stays frozen.
 // Neither route accepts client snapshots/specifications or reopens creation.
@@ -67,7 +91,8 @@ export async function verifyDefinitionParameterResult(gateway, task) {
     && previousRound?.source_hash === sourceHash
     && previousRound?.snapshot?.model_revision === graph.model_revision;
   const privateCreation = { ...structuredClone(creation), frozen_spec: frozenSpec,
-    ...(currentTopology ? { occurrence_path_map: currentTopology.occurrence_path_map, per_part_failure_streak: {} } : {}), rounds: [], round: { phase: 'verification_snapshot', iteration: 0,
+    occurrence_path_map: currentTopology?.occurrence_path_map || bindCurrentVerificationPaths(creation, record, graph, views),
+    ...(currentTopology ? { per_part_failure_streak: {} } : {}), rounds: [], round: { phase: 'verification_snapshot', iteration: 0,
     source_hash: sourceHash, snapshot,
     captures: sameVerification ? structuredClone(previousRound.captures || []) : [],
     ...(sameVerification ? {

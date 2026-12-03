@@ -81,11 +81,11 @@ async function main() {
     case 'open_model':
       return output(await bridge.open_model({ path: options.path, runtime: options.runtime || 'queue', timeoutMs: options.timeoutMs, ...liveSessionOptions(options) }), options);
     case 'import_model':
-      return output(await bridge.import_model({ path: options.path, mode: options.mode, prefix: options.prefix, options: { preserve_root: options.preserveRoot === true }, runtime: options.runtime || 'queue', timeoutMs: options.timeoutMs, ...liveSessionOptions(options) }), options);
+      return output(await bridge.import_model({ path: options.path, mode: options.mode, prefix: options.prefix, options: { ...(await readOptionalJsonOption(options.exchangeOptions, undefined, 'exchange-options')), ...(options.preserveRoot === true ? { preserve_root: true } : {}) }, runtime: options.runtime || 'queue', timeoutMs: options.timeoutMs, ...liveSessionOptions(options) }), options);
     case 'export_model':
-      return output(await bridge.export_model({ path: options.path, format: options.exportFormat, runtime: options.runtime || 'queue', timeoutMs: options.timeoutMs, ...liveSessionOptions(options) }), options);
+      return output(await bridge.export_model({ path: options.path, format: options.exportFormat, options: await readOptionalJsonOption(options.exchangeOptions, undefined, 'exchange-options'), runtime: options.runtime || 'queue', timeoutMs: options.timeoutMs, ...liveSessionOptions(options) }), options);
     case 'get_model_info':
-      return output(await bridge.get_model_info({ runtime: options.runtime || 'mock', timeoutMs: options.timeoutMs }), options);
+      return output(await bridge.get_model_info({ desktop_2027: await readOptionalJsonOption(options.desktopQuery, undefined, 'desktop-query'), runtime: options.runtime || 'mock', timeoutMs: options.timeoutMs }), options);
     case 'list_entities':
       return output(await bridge.list_entities({ runtime: options.runtime || 'mock', timeoutMs: options.timeoutMs, includeHidden: options.includeHidden !== false, kind: options.kind, material: options.material, tag: options.tag, name: options.name }), options);
     case 'inspect_model':
@@ -367,6 +367,8 @@ function parseArgs(argv) {
       options.targets.push(argv[++index]);
     }
     else if (arg === '--targets-json') options.targets = JSON.parse(argv[++index]);
+    else if (arg === '--exchange-options-json') options.exchangeOptions = argv[++index];
+    else if (arg === '--desktop-query-json') options.desktopQuery = argv[++index];
     else if (arg === '--parameters-json') options.parametersJson = argv[++index];
     else if (arg === '--parameters-file') options.parametersFile = argv[++index];
     else if (arg === '--intent-json') options.intentJson = argv[++index];

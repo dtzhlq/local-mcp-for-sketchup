@@ -8,6 +8,7 @@ Start with the current Agent Gateway discovery flow:
 {"tool":"start_agent_task","arguments":{"intent":"discover","instruction":"Discover supported modeling tasks and the next step.","inputs":{"topic":"start"}}}
 
 - get_workflow_bundle() returns first_use guidance. discover topics: tasks (kind and detail=parameters|examples), assets (query), workflows (optional task_name), and connect (runtime=queue). Connection is read-only and never grants mutation permission.
+- For SketchUp 2027 procedures, use get_docs({topic:"native_procedures"}) for attach, update, recompute, control editing and input/output retention. Use get_docs({topic:"desktop_2027"}) for section fills, coordinate systems, collection geometry and file exchange.
 - For ordinary components, preflight_model checks inputs.task; create_model uses the same task, explicit runtime, and a stable idempotency_key. Queue uses the returned connection_task_id or an expert session_contract. Do not mix task input with expert code/detail_spec/views/spec input.
 - Detailed modeling (2026-09-07) adds frozen detail requirements, atomic creation scopes, assembly recipes, local repairs, native geometry checks, component-preserving assets and PBR/HDR controls. Preserve frozen requirements; execution success does not prove quality.
 - Discover workflows before existing-model edits, modify_design_parameters or apply_native_appearance. Keep trusted approval, fresh connection and target protections. Never replace existing objects via create_model. Array, native-world-bbox alignment and mirror copies use reviewed_existing_model_edit inputs.layout_edit; discover array_align or mirror_layout for precise root-target restrictions and templates.
@@ -298,11 +299,83 @@ const DOC_TOPICS = Object.freeze([
   'existing_model_edit',
   'copy_fast',
   'image_artifacts',
+  'native_procedures',
+  'desktop_2027',
   'capabilities',
   'all'
 ]);
 
 const TOPIC_GUIDES = Object.freeze({
+  desktop_2027: `# SketchUp 2027 desktop modeling
+Call get_model_info({runtime:"queue",desktop_2027:{}}) for native hatch patterns, default fill, CRS, georeferenced flag and capability booleans. Optional hatch_targets:[{kind:"material",ref:"Timber"},{kind:"entity",ref:"pid:123"},{kind:"default"}] returns actual assignments. Optional collections:[{scope:"model"},{scope:"output",ref:"column"},{scope:"control",ref:"array"}] returns local millimeter bounds and direct counts.
+
+Use build_model with a queue session contract for hatch_define(name,path to .skh,properties?), hatch_update(name,properties), hatch_assign(target,pattern name or null), hatch_remove(name). Properties allow name, color (#rrggbb), uv_scale:[u,v], rotation_degrees, pattern_file (.pat, null clears) and texture_file (image, null clears). Hatch assignment accepts materials, groups, component instances, section planes or default style. Apply a section plane to see the cuts.
+
+crs_set(location) patches the projected CRS. A new CRS requires a valid tgl_id. Supply name, eastings, northings, height, x_axis:[x,y], scale, map_unit:{name,conversion} and datum fields as appropriate. crs_clear removes the projected CRS. Map coordinates use the project's map unit and conversion is meters per unit. Geolocation is a separate native state.
+
+entities_copy(source_refs,destination,translate_mm? or matrix?) copies same-parent drawing elements in destination-local coordinates; dependent edges can appear in the result. Entity refs accept unique root MCP IDs or canonical pid:123.456 paths. Generated outputs and ambiguous shared destination edits are protected.
+
+import_model/export_model accept options. IFC import supports IFC type/name/GUID filters, filter_mode and/or, tags_handling, preserve_origin. Native exporter acceptance must be checked on the resulting file. DWG/DXF advanced dialog controls, USD feature/texture controls and TrimBIM tracking keys have no verified public option mapping.`,
+
+  native_procedures: `# Native SketchUp 2027 procedures
+
+Experimental native-procedures.v1 requires a compatible queue runtime. Use reviewed_existing_model_edit.
+
+## Connect and inspect
+
+1. Read get_capabilities({runtime:"queue"}). Check runtime.compatibility.ok, native_procedures.version, api_available, supported_types and supported_operations.
+2. Read inspect_model({runtime:"queue",includeSnapshot:true}). Target a ComponentInstance by unique root target_id or nested entity_path. Review the single/all scope. Attach requires native_procedure=null. Check mutable and type_source before editing. Exit component editing first.
+3. Start start_agent_task with intent="reviewed_existing_model_edit", instruction, idempotency_key and inputs={runtime:"queue",targets:[{target_id:"curtain-mullions"}],operations:[operation],save_model:false}. The portal binds Local Approval to the reviewed operations and model revision. Review parameter units and instance scope there.
+4. After approval, start_agent_task({intent:"discover",instruction:"Connect to SketchUp",inputs:{topic:"connect",runtime:"queue"}}), then submit_agent_task_input with the reviewed task_id, a stable idempotency_key and input={connection_task_id:connectionTask.task_id}. If the model changes, prepare a fresh review. Resume uncertain submissions by task ID. Updates to one root can share an atomic batch.
+
+Expert build_model uses code=JSON.stringify({version:1,units:"mm",operations:[operation]}) and requires separately enabled trusted-host direct policy plus a fresh create_queue_handshake({}).session_contract. Never reuse an old handshake after human edits, mutation, save/open or restart. Both routes bind canonical occurrence paths and report the path after instance isolation. Read snapshot.native_procedure_results for each patch and the final snapshot; reviewed iteration artifacts retain these results.
+
+## Complete operation schema
+
+Supply op, exactly one of target_id and entity_path, and instance_policy="single"|"all". Use the canonical fields and values below.
+
+\`\`\`json
+{"op":"native_procedure_attach","target_id":"curtain-mullions","instance_policy":"single","procedure_type":"copy_along","parameters":{"placement_mode":"entire_curve","distribution":"count","count":13,"orientation":"stairlike"}}
+{"op":"native_procedure_update","target_id":"curtain-mullions","instance_policy":"single","parameters":{"count":19}}
+{"op":"native_procedure_recompute","target_id":"curtain-mullions","instance_policy":"single"}
+\`\`\`
+
+- attach requires a registered family ID or procedure_type="copy_along"|"follow_me"|"solid_tools" and parameters (an object), and a non-procedural ComponentInstance.
+- update requires a nonempty parameters patch, with keys from the target's existing procedure type. Omitted parameters and control geometry are retained. Supply the registered procedure_type on a custom family update; built-in updates infer their type.
+- For a hall created with traditional_timber, modify_design_parameters accepts inputs.parameter_edit with creation_task_id, scope, targets and changes.member_patches. Each row has path (placement names from the hall) and parameters (only the changed fields). A beam-width patch preserves the beam height and windows edited in SketchUp. Submit the returned reviewed_existing_model_edit plan. Setting the raw hall parameter member_overrides directly replaces its whole explicit JSON list.
+- native_procedure_edit_controls takes controls.path (an open list of 3D millimetre points) and/or controls.profiles (one or more polygon rings of 3D millimetre points) on Follow Me. native_procedure_detach requires retain="input" or "output".
+- recompute forces regeneration from current control geometry. It accepts neither parameters nor procedure_type.
+- single isolates shared ancestors/definitions for this occurrence. Always retain entity_path_after/persistent_id_after from snapshot.native_procedure_results for follow-up edits; paths can change.
+- all changes the shared definition and validates affected occurrences. Locked, inaccessible, generated-output or Live Component occurrences fail closed. Read affected_paths_before/after in the result.
+
+## Parameters and editable inputs
+
+copy_along parameters (unknown keys rejected):
+| Key | Allowed values |
+| --- | --- |
+| placement_mode | entire_curve, segments, corners |
+| distribution | count, distance, gap |
+| count | integer 2..10000 |
+| distance, gap | finite numbers in millimeters; distance > 0, gap >= 0 |
+| exact_spacing, smooth_corners | Boolean |
+| orientation | none, stairlike, roadlike |
+| margin_mode | absolute, relative |
+
+Attach requires distribution plus its matching count/distance/gap value, except placement_mode="corners". Changing distribution by update must leave a valid active value after merging the patch; supply that value explicitly when switching modes. Inputs need at least one source ComponentInstance and one unambiguous standalone-edge path, either directly or in a dedicated component containing only those edges. Only the Ruby adapter converts distance/gap to SketchUp inches; never convert in the caller.
+
+follow_me accepts parameters={} on attach and has no scalar parameters. Edit its profile/path control geometry with SketchUp, exit editing, then use recompute if needed. A profile can be a component containing exactly one face; a dedicated path component must contain only standalone edges forming a continuous open chain. Do not apply scalar update to Follow Me.
+
+solid_tools parameters: operation="union"|"subtract"|"intersect" (required on attach); optional reverse and preserve_target_structure are Boolean. Inputs must satisfy the native solid tool's geometric requirements; operation success alone is not a fabrication-quality check.
+
+## Bounds and human continuation
+
+Copy Along has max_copy_outputs=10000 generated component copies, not just a count parameter limit. Before attach/update/recompute the Ruby adapter bounds output using the actual path length, segment/corner mode and source-component count. Tiny distance/gap, many segments or multiple sources may exceed the limit even with count<=10000. gap=0 uses a conservative lower bound on the actual source width. Positive gap estimates conservatively ignore source width, so some native-valid configurations are rejected; ambiguous paths or unbounded estimates also fail closed. The result includes copy_output_estimate; it is an upper bound, not a measured output count.
+
+Managed definitions carry type_source="bridge_marker". Unmarked procedures expose raw parameters and controls, with explicit detachment retaining input or nonempty output. Discover topic="native_procedures", runtime="queue" for registered IDs, versions, field units and input requirements. Use reviewed attach/update for registered families.
+
+Human control edits participate in model revision: exit editing, inspect, then obtain a new reviewed plan/approval and connection before patching or recomputing. Parameter operations verify the preserved input digest. Snapshot native_procedure fields expose typed parameters when the schema is known, parameters_native, control_summary and output_summary. Copy Along length parameters use mm. Custom units come from each registered field, and undeclared units remain unspecified. Control coordinates are local mm; apply nested transforms for a common frame. Summaries are bounded and report truncation; they are not the complete input fingerprint.
+
+Further implementation/evidence notes: docs/native-procedures-2027.md. Official API: https://ruby.sketchup.com/file.native_procedures.html .`,
   agent_contract: `# Agent Contract v1\n\nUse \`start_agent_task\` for guided or standard create, understand, proposal-only edits, reviewed edits, design-parameter changes, image artifacts, and verify workflows. The server persists state under a \`task_id\`; \`resume_agent_task\` returns the current state, any persisted preflight error, and one \`next_action\`. Policy, Session Contract, and queue-idle failures before execution remain recoverable in \`awaiting_input\`, \`awaiting_review\`, or the pre-execution \`approved\` state; errors after authorized execution begins fail closed. Under server-configured Copy Fast Mode, a verified model copy can enter \`approved\` with \`next_action=execute_copy_edit\` and \`user_action_required=false\`; this uses a server-owned session rather than an approval challenge, and an Agent cannot enable it. Session expiry, revocation, restart, model/runtime mismatch, or scope drift returns the task to \`awaiting_input\` without mutation. Outside Copy Fast policy, trusted Local Approval remains required as configured. Reviewed mutation submits require an idempotency key. After a trusted apply returns, the Gateway performs a read-only adoption inside the same authorized scope and durably records an HMAC-protected receipt bound to the surviving claim, plan hash, model identity, before/after revisions, risk, runtime, and server-only finalizer before entering verifying. A restart with a valid receipt resumes only the step-idempotent finalizer and returns \`MUTATION_RECOVERY_REQUIRED\` while that remains incomplete; it never replays the model edit. A missing receipt remains outcome-unknown \`MUTATION_EXECUTION_FAILED\`, and a forged/mismatched receipt is \`MUTATION_RECEIPT_INVALID\`. The narrow native-commit-to-task-receipt gap is still outcome-unknown, so this is not universal native exactly-once. Public results expose only opaque receipt/session ids and status. Snapshot-only verification remains outside mutation uncertainty. \`submit_agent_task_input\` accepts only non-credential task input and persists successful and failed outcomes, so replay never converts an error into success. Agent-supplied approval credentials are rejected with \`APPROVAL_TOKEN_FORBIDDEN\`; trusted approval and its HMAC-authenticated decision record stay in the server-private local store. Before any Portal queue preflight, the server reloads the private reviewed plan, requires the current plan version, and recomputes the plan hash including \`execution_contract\` and the review-context hash. The redacted readiness result never exposes a token or local path. \`agent-response-policy.v1\` intersects a server-trusted caller ceiling with public interface/capability claims; the default is guided, 4,096 JSON characters, no local paths, no raw vision, and one in-flight request for the same task. Public expert/files/vision/parallel claims can only downgrade, never upgrade, this ceiling and have no execution-policy effect. Oversized results spill to a deterministic capability-safe artifact. \`read_agent_artifact\` reapplies the originating task policy, progressively reads sanitized artifacts, and returns image metadata/handle rather than bytes for no-vision tasks. A caller declaring \`structured_output=false\` still receives the stable JSON envelope and does not need to generate structured output. Canonical \`result\` and compatibility \`data\` carry the same payload, while top-level warnings merge all QA sources. The stable registry currently has 40 codes. Gateway \`create_model\` and \`verify_model(code)\` accept only the 56 explicitly classified additive creation operations; the other 45 registry operations route to reviewed editing. The original 36 tools remain the expert surface, but direct expert live mutation is independently disabled unless the trusted host enables it. \`create_queue_handshake\` supplies freshness and session/document/revision binding, not permission.`,
   model_graph: `# ModelGraph v1 and edit proposals\n\nStart a \`propose_existing_model_edit\` Agent task to adopt the current model, persist a model-level versioned ModelGraph, and generate candidate targets with structured evidence, confidence, exclusions, shared-definition impact, operation proposal, and S1-S4 risk. The durable store uses source-path-first opaque identity, atomic version manifests, content hashes, restart recovery, cross-document isolation, orphan-partial/stale-lock recovery, and referenced-content integrity failure. ModelGraph normalizes real queue \`pid:a.b.c\` paths into \`canonical-occurrence-path.v1\`, preserves occurrence/definition hierarchy, Face/Edge topology, catalogs, strict completeness, model revision, and only server-verified artifact provenance. A live adoption must match a fresh read-only handshake on plugin session, document/model identity, occurrence contract, complete revision counts, and revision. Agent lineage claims and all model/artifact text remain untrusted. Native SketchUp classification exposes loaded schema names/namespaces and an opaque definition-attribute fingerprint only; assigned type presence remains unknown/incomplete because Ruby cannot enumerate it, values are not echoed, and no classification mutation API is called. Missing, duplicated, locked-ancestor, unsupported, incomplete, or truncated target resolution fails closed; an explicit missing reference never falls back to a query. Reserved routing fields in proposal parameters are rejected. Proposals never execute. Promotion reloads the server-stored proposal and binds task/proposal/hash/graph/revision, so clients cannot replace targets or operations. Mock, queue-shaped golden, schema, Ruby source-shape, and exact-current-source scoped read-only live evidence now exist. After a complete SketchUp restart, one model indexed 1889/1889 entities into a 1891-node graph and an ambiguous proposal stopped with five candidates, zero selected targets, and zero operations. This remains one-model, no-mutation evidence with \`release_acceptance=false\`.`,
   design_intent: `# DesignIntentGraph v1\n\nStart \`modify_design_parameters\` with a reviewed ParametricRecipe, FeatureMappingPlan or PartGraph plus persistent entity bindings. The implementation persists model-scoped immutable DesignIntent/FeatureHistory versions, maps parameters and features to ModelGraph entities, computes an affected subgraph, and produces a non-executing safe-DSL rebuild proposal. \`reconcile_design_intent\` compares persisted fingerprints, requires trusted reconciliation for unexpected divergence, and preserves save/open/store-reload lineage in three-domain mock coverage. This remains mock-only evidence: live SketchUp FeatureHistory, observer-based continuous divergence discovery, real save/reopen, and cross-version behavior are still pending.`,
@@ -344,6 +417,8 @@ export function getDocs(options = {}) {
     existing_model_edit: TOPIC_GUIDES.existing_model_edit,
     copy_fast: TOPIC_GUIDES.copy_fast,
     image_artifacts: TOPIC_GUIDES.image_artifacts,
+    native_procedures: TOPIC_GUIDES.native_procedures,
+    desktop_2027: TOPIC_GUIDES.desktop_2027,
     capabilities: buildCapabilitiesDocument(),
     all: fullDocument
   };

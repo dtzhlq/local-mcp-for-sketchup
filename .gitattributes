@@ -1,2 +1,3 @@
 # Preserve byte-identical runtime source and Ruby attestation across platforms.
 * text=auto eol=lf
+scripts/qa-host/RUN-WINDOWS-2026.cmd text eol=crlf

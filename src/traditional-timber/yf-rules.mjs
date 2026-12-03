@@ -6,6 +6,11 @@ export const YF_RULES_HASH=`sha256:${crypto.createHash('sha256').update(bytes).d
 export const YF_PRESET=YF_RULES.id;
 export const YF_PARAMETER_RULES=Object.freeze({
  tile_detail:{type:'string',enum:['light','surface','detailed'],default:'light',description:'Visual geometry only: light exposed tile skins with visible laps; surface continuous fluted courses without transverse laps; detailed individual closed tiles.'},
+ rafter_spacing_chi:{type:'number',minimum:0.6,maximum:2,default:YF_RULES.rules.rafter.spacing_chi,description:'Maximum centre spacing of the main roof rafters in chi. Each slope distributes whole rafters evenly.'},
+ subsidiary_rafter_spacing_chi:{type:'number',minimum:0.6,maximum:2,default:YF_RULES.rules.rafter.subsidiary_spacing_chi,description:'Maximum centre spacing of the subsidiary roof rafters in chi.'},
+ tile_pitch_chi:{type:'number',minimum:0.7,maximum:1.3,default:0.95,description:'Centre spacing of pan tile courses in chi. Cover courses are offset by half this pitch.'},
+ wing_lift_fen:{type:'number',minimum:0,maximum:30,default:9.5,description:'Additional vertical rise at the tip of the flying corner in structural fen of each roof. Zero removes this rise while keeping the roof slope.'},
+ side_bay_pairs:{type:'integer',minimum:1,maximum:3,default:2,description:'Symmetrical pairs of side bays around the unchanged central entrance: 1, 2 or 3 pairs give three, five or seven bays.'},
  chi_mm:{type:'number',minimum:200,maximum:400,required:true,description:'Explicit chosen chi in mm; no claim of a unique historical Song chi.'},
  middle_bay_chi:{type:'number',minimum:18,maximum:36,default:27,description:'Selected central bay width in chi.'},
  side_bay_chi:{type:'number',minimum:12,maximum:24,default:18,description:'Each of four remaining bay widths in chi.'},
@@ -26,7 +31,7 @@ export function resolveYfParameters(input={}){
  }
  if(p.door_height_chi>p.column_height_chi-4)throw new Error('Door must leave space below main framing');
  if(p.subsidiary_column_height_chi+p.subsidiary_width_chi/2+3>=p.column_height_chi)throw new Error('Subsidiary roof must fit below the main eave assembly');
- if(p.middle_bay_chi+4*p.side_bay_chi<=8*p.step_chi+6.6)throw new Error('The fixed longitudinal hip roof requires width greater than eave depth');
+ if(p.middle_bay_chi+2*p.side_bay_pairs*p.side_bay_chi<=8*p.step_chi+6.6)throw new Error('The fixed longitudinal hip roof requires width greater than eave depth');
  if(p.window_width_chi+43.5*.055>=p.side_bay_chi)throw new Error('The selected window must fit between side-bay column shafts');
  return Object.freeze(p);
 }
@@ -43,7 +48,20 @@ export function roofSupportBacks(runs,eaveBack,rise){
  }
  return result;
 }
-export function columnRiseChi(index){return [0.4,0.2,0,0,0.2,0.4][index];}
+// These original occurrence keys are part of existing models' edit paths.
+export function defaultYfBayLayout(pairs=2) {
+ if(!Number.isInteger(pairs)||pairs<1||pairs>3)throw Error('Use 1, 2 or 3 symmetric side bay pairs.');
+ const offset=3-pairs;
+ return {
+  bay_ids:['west3','0','1','2','3','4','east3'].slice(offset,7-offset),
+  station_ids:['west3','0','1','2','3','4','5','east3'].slice(offset,8-offset),
+  middle_bay_id:'2'
+ };
+}
+export function columnRiseChi(index,pairs=2) {
+ const distance=Math.max(pairs-index,index-pairs-1);
+ return .4*distance/pairs;
+}
 export function boardDoorBattens(heightChi){return heightChi<=7?5:heightChi<=13?7:heightChi<=19?9:heightChi<=22?11:13;}
 // YF6:17 mullions at ten chi, two more per added chi; section width
 // 0.056*height, jamb width 0.12*height, clear gap 0.1 chi. The chosen

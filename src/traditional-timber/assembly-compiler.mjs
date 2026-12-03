@@ -2,6 +2,7 @@ import { sha256Canonical } from '../agent-contract.mjs';
 import { normalizeTraditionalAssembly, assemblyError, PROJECT_RULES, TRADITIONAL_RENDER_VERSION } from './assembly-plan.mjs';
 import { solveTraditionalLayout } from './layout.mjs';
 import { TRADITIONAL_FAMILIES, buildFamily } from './families.mjs';
+import { genericNativeSlots } from './native-generic.mjs';
 import { YfBuilder } from './solids.mjs';
 import { DETAIL_MATERIALS } from '../detailed-modeling/recipes.mjs';
 
@@ -44,14 +45,26 @@ export function buildTraditionalAssemblyRecipe({id,assembly,parameters}) {
     return [result.id,Object.fromEntries(Object.entries(result.resolved_parameters||{}).map(([key,value])=> {
       const sourceKey=n.plan.parameter_bindings?.[result.id]?.[key];
       if(sourceKey)return [key,{...n.parameter_sources[sourceKey],value,source_parameter:sourceKey,geometry_unit:key.endsWith('_mm')?'mm':'explicit'}];
-      const derived=key==='width_mm'&&part.parameters.segment_id!==undefined;
+      const derived=key==='width_mm'&&['enclosure_opening','joinery_panel'].includes(part.family)&&part.parameters.segment_id!==undefined;
       const explicit=Object.hasOwn(part.parameters,key);
       return [key,{value,basis:derived?'derived':'selected',
         ...(!explicit&&!derived?{rule_binding:n.rule_binding}:{}),
         note:derived?'Clear bay width = declared bay length minus two column half-sections.':explicit?'Explicit family engineering input.':'Project engineering default; not a historical dimension.'}];
     }))];
   }));
-  return {root_id:id,parts:b.parts,materials:[...DETAIL_MATERIALS,{name:'Detail_RoofTile',color:'#666461'}],
+  // Only a single straight segment has a complete untrimmed repeat on both
+  // slopes. Corner, hip and pavilion geometry stays on the surface solver.
+  const linearMembers={};
+  if(context.roof?.geometry.rafterRuns.length===2) {
+    const ridge=b.full(context.roof.id+'-ridge');
+    linearMembers[ridge]={type:'follow_me',geometry_id:ridge+'-geometry'};
+    const eave=n.plan.assemblies.find(member=>member.family==='eave_unit');
+    if(eave){
+      const rafters=b.full(eave.id+'-rafters');
+      linearMembers[rafters]={type:'copy_along',geometry_id:rafters+'-geometry',runs:context.roof.geometry.rafterRuns};
+    }
+  }
+  return {root_id:id,parts:b.parts,native_linear_members:linearMembers,native_slots:genericNativeSlots(n.plan,b.parts,id,familySources),materials:[...DETAIL_MATERIALS,{name:'Detail_RoofTile',color:'#666461'}],
     required_voids:[...results.values()].flatMap(r=>r.required_voids||[]),recipe_signature:n.signature,
     rule_binding:n.rule_binding,layout,connections,parameter_sources:sources,family_parameter_sources:familySources,
     measurements:{kind:'compiler_expected_values',units:'mm',column_count:layout.columns?.length||0,total_path_length_mm:layout.segments.reduce((s,v)=>s+v.length,0),junction_count:layout.junction_count||0,layout_bounds_mm:layout.bounds},

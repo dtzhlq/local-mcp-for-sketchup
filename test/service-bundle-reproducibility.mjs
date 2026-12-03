@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +19,9 @@ try {
   await createArchive(firstRoot, firstArchive, 'tar.gz');
   await createArchive(secondRoot, secondArchive, 'tar.gz');
 
-  const firstHash = sha256(await fs.readFile(firstArchive));
+  const bytes = await fs.readFile(firstArchive);
+  assert.equal(gunzipSync(bytes).includes(Buffer.from('._fixture.txt')), false, 'archive contains build-host AppleDouble metadata');
+  const firstHash = sha256(bytes);
   const secondHash = sha256(await fs.readFile(secondArchive));
   assert.equal(secondHash, firstHash);
 
@@ -36,6 +40,9 @@ async function makeFixture(parent) {
   const filePath = path.join(nested, 'fixture.txt');
   await fs.mkdir(nested, { recursive: true, mode: 0o755 });
   await fs.writeFile(filePath, 'reproducible service bundle fixture\n', { encoding: 'utf8', mode: 0o644 });
+  if (process.platform === 'darwin') {
+    execFileSync('xattr', ['-w', 'com.example.bundle-test', path.basename(parent), filePath]);
+  }
   await fs.utimes(filePath, timestamp, timestamp);
   await fs.utimes(nested, timestamp, timestamp);
   await fs.utimes(bundleRoot, timestamp, timestamp);

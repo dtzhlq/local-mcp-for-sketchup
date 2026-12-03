@@ -6,7 +6,9 @@ import { ringsMesh } from './solids.mjs';
 // 21-fen projecting head from the deeper body; a rectangular full-depth head
 // would collide with the bracket layers before any joinery could be resolved.
 export function moonBeam(b,key,start,end,bottom,height,fen){
-  const length=end-start, run=Math.min(60*fen,length*.22), h=height*fen, head=21*fen;
+  const dims=b.memberDimensions(key,{section_width_mm:25*fen,section_height_mm:height*fen});
+  if(dims.section_width_mm<=10*fen || dims.section_height_mm<=21*fen) throw Error('Moon beam section must exceed its neck and head.');
+  const length=end-start, run=Math.min(60*fen,length*.22), h=dims.section_height_mm, head=21*fen;
   const cut=juanshaEnvelope(6,run/6,h-head);
   const neckRun=Math.min(68*fen,length*.25);
   const bottomPoints=[[start,0],[start+neckRun,0],[start+length*.5,6*fen],[end-neckRun,0],[end,0]];
@@ -14,7 +16,7 @@ export function moonBeam(b,key,start,end,bottom,height,fen){
   const topLeft=cut.slice().reverse().map(([x,z])=>[start+x,head+z]);
   // Ten-fen necks enter the bearing dou. Extruding the entire moon beam
   // at its 25-fen body width would cut through the visible dou ears.
-  const shoulder=juanshaEnvelope(4,Math.min(40*fen,length*.35)/4,7.5*fen),neck=Math.min(39*fen,length*.12);
+  const shoulder=juanshaEnvelope(4,Math.min(40*fen,length*.35)/4,dims.section_width_mm===25*fen?7.5*fen:dims.section_width_mm/2-5*fen),neck=Math.min(39*fen,length*.12);
   const leftWidth=[[start,5*fen],[start+neck,5*fen],...shoulder.slice(1).map(([x,z])=>[start+neck+x,5*fen+z])];
   const rightWidth=leftWidth.map(([x,w])=>[end-(x-start),w]).reverse();
   const widths=[...leftWidth,...rightWidth],tops=[...topLeft,...topRight].sort((a,b)=>a[0]-b[0]);
@@ -37,8 +39,9 @@ export function moonBeam(b,key,start,end,bottom,height,fen){
 // round purlin placed through a solid beam. Only locations on the flat body are
 // allowed; callers must provide enough shoulder length for the whole socket.
 export function saddleBeam(b,key,start,end,bottom,height,fen,seats=[],endHeight=null,endBottom=bottom){
+  const dims=b.memberDimensions(key,{section_width_mm:30*fen,section_height_mm:height*fen});
   const bottomAt=x=>bottom+(endBottom-bottom)*(x-start)/(end-start);
-  const topAt=x=>bottomAt(x)+height*fen;
+  const topAt=x=>bottomAt(x)+dims.section_height_mm;
   const top=topAt(end), radius=12.75*fen;
   const sorted=[...seats].sort((a,b)=>b.x-a.x), upper=[[end,endHeight===null?top:endBottom+endHeight*fen]];
   for(const seat of sorted){
@@ -61,5 +64,5 @@ export function saddleBeam(b,key,start,end,bottom,height,fen,seats=[],endHeight=
     upper.push([shoulderLeft,topAt(shoulderLeft)]);
   }
   upper.push([start,endHeight===null?topAt(start):bottom+endHeight*fen]);
-  return b.profile(key,[[start,bottom],[end,endBottom],...upper],30*fen,'caofu','YF5:beam and bao-tuan saddle; body/head transitions are project reconstruction choices');
+  return b.profile(key,[[start,bottom],[end,endBottom],...upper],dims.section_width_mm,'caofu','YF5:beam and bao-tuan saddle; body/head transitions are project reconstruction choices');
 }

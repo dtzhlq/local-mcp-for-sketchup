@@ -305,8 +305,22 @@ module AlmaSketchupMCP
     result['materials'] = model.materials.map { |material| material_snapshot(material) }.sort_by { |entry| entry['name'] } if model.respond_to?(:materials) && respond_to?(:material_snapshot)
     result['graphics_engine'] = model.active_view.graphics_engine.to_s if model.respond_to?(:active_view) && model.active_view.respond_to?(:graphics_engine)
     result['scenes'] = model.pages.map { |page| { 'name' => page.name.to_s }.merge(native_scene_appearance(page)) }.sort_by { |entry| entry['name'] } if model.respond_to?(:pages)
+    if model.respond_to?(:shadow_info)
+      result['shadow_settings'] = native_shadow_settings(model.shadow_info)
+      result['scene_shadow_settings'] = model.pages.filter_map do |page|
+        next unless page.respond_to?(:use_shadow_info?) && page.use_shadow_info? && page.shadow_info
+
+        { 'name' => page.name.to_s, 'settings' => native_shadow_settings(page.shadow_info) }
+      end.sort_by { |entry| entry['name'] } if model.respond_to?(:pages)
+    end
     result['signature'] = Digest::SHA256.hexdigest(JSON.generate(appearance_canonical_value(result)))
     result
+  end
+
+  def native_shadow_settings(info)
+    %w[DisplayShadows ShadowTime SunDirection Light Dark UseSunForAllShading Latitude Longitude TZOffset NorthAngle].each_with_object({}) do |key, settings|
+      settings[key] = native_appearance_serializable_value(info[key]) if info.keys.include?(key)
+    end
   end
 
   def appearance_canonical_value(value)

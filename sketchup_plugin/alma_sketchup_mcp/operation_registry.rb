@@ -4,6 +4,149 @@
 
 module AlmaSketchupMCP
   OPERATION_SUPPORT = {
+    'native_timber_bay' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'id', 'name'],
+        'optional' => ['origin', 'parameters']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'native_procedure_attach' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'instance_policy', 'procedure_type', 'parameters'],
+        'optional' => ['target_id', 'entity_path']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'native_procedure_update' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'instance_policy', 'parameters'],
+        'optional' => ['target_id', 'entity_path', 'procedure_type']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'native_procedure_recompute' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'instance_policy'],
+        'optional' => ['target_id', 'entity_path']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'native_procedure_detach' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'instance_policy', 'retain'],
+        'optional' => ['target_id', 'entity_path']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'native_procedure_edit_controls' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'instance_policy', 'controls'],
+        'optional' => ['target_id', 'entity_path']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'hatch_define' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'name', 'path'],
+        'optional' => ['properties']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'hatch_update' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'name', 'properties'],
+        'optional' => []
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'hatch_assign' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'target', 'pattern'],
+        'optional' => []
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'hatch_remove' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'name'],
+        'optional' => []
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'crs_set' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'location'],
+        'optional' => []
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'crs_clear' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op'],
+        'optional' => []
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
+    'entities_copy' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'source_refs', 'destination'],
+        'optional' => ['translate_mm', 'matrix']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
+      }
+    },
     'cad_shape' => {
       'status' => 'supported',
       'stability' => 'experimental',
@@ -167,6 +310,17 @@ module AlmaSketchupMCP
       },
       'component_scope' => {
         'status' => 'supported'
+      }
+    },
+    'update_pbr_material' => {
+      'status' => 'partial',
+      'stability' => 'experimental',
+      'schema' => {
+        'required' => ['op', 'name', 'pbr'],
+        'optional' => ['texture']
+      },
+      'component_scope' => {
+        'status' => 'unsupported'
       }
     },
     'tag' => {

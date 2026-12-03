@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { adoptAssemblySummary, rootPathsFromCommittedSnapshot } from '../src/model-accessibility-assembly-summary.mjs';
 import { buildModelGraph, validateModelGraphSemantics } from '../src/model-graph.mjs';
+import { SketchUpBridge } from '../src/bridge.mjs';
 
 const hash = digit => `sha256:${digit.repeat(64)}`;
 let revision = hash('a'), subtree = hash('b'), reads = 0;
@@ -41,7 +42,25 @@ const beforeSingleRead=reads;
 await adoptAssemblySummary({bridge,rootPaths:committedRoots,expectedRevision:revision});
 assert.equal(reads,beforeSingleRead+1,'committed creation needs one complete native assembly read');
 await assert.rejects(adoptAssemblySummary({bridge,rootPaths:committedRoots,expectedRevision:hash('e')}),
-  error=>error.code==='MODEL_REVISION_MISMATCH');
+  error=>error.code==='MODEL_REVISION_MISMATCH' && error.details.phase==='assembly_expected_revision');
+const switching = {async adopt_open_model(options) {
+  const report = await bridge.adopt_open_model(options);
+  return {...report, document_id:options.recursive ? 'other-document' : report.document_id};
+}};
+await assert.rejects(adoptAssemblySummary({bridge:switching,rootPaths:committedRoots}),
+  error=>error.code==='MODEL_REVISION_MISMATCH' && error.details.phase==='assembly_between_reads');
+const incompleteBridge = {
+  async adopt_open_model(options) {
+    return { ...await bridge.adopt_open_model(options), model_revision_complete: false,
+      model_revision_blockers: ['unique_entity_limit_exceeded'],
+      model_revision_unique_entities: 1000001, model_revision_unique_entity_limit: 1000000 };
+  }
+};
+await assert.rejects(adoptAssemblySummary({ bridge: incompleteBridge, rootPaths: committedRoots }),
+  error => error.code === 'MODEL_REVISION_INCOMPLETE'
+    && error.details.model_revision_blockers.includes('unique_entity_limit_exceeded')
+    && error.details.model_revision_unique_entities === 1000001
+    && error.details.model_revision_unique_entity_limit === 1000000);
 console.log('Assembly summary coverage, immutable reuse and native revision invalidation passed.');
 
 const {evaluateTimberQuality,TIMBER_QUALITY_SCOPE}=await import('../src/traditional-timber/quality.mjs');
@@ -53,3 +72,30 @@ assert.equal(evaluateTimberQuality({summary:native,creation,captures}).quality_s
 native.recursive_index=[];
 assert.equal(evaluateTimberQuality({summary:native,creation,captures}).quality_status,'fail','rule expectations cannot replace missing native assemblies');
 console.log('Bounded timber evidence rejects missing native assemblies.');
+
+const catalogs = {component_definition_summaries:[{name:'house'}],classification_schemas:[],
+  component_definitions:['house'],native_procedures:[{type:'hall'}]};
+const full = {...changed,model_info:{...catalogs},snapshot:{...changed.snapshot,...catalogs},
+  classification_schemas:catalogs.classification_schemas,component_definition_summaries:catalogs.component_definition_summaries};
+const packed = structuredClone(full);
+packed.assembly_catalog_refs = {version:1, report:['classification_schemas','component_definition_summaries'],
+  model_info:Object.keys(catalogs)};
+for (const key of packed.assembly_catalog_refs.report) delete packed[key];
+for (const key of packed.assembly_catalog_refs.model_info) delete packed.model_info[key];
+let next = packed;
+const calls = [];
+const realBridge = new SketchUpBridge({queueRuntime:{async adoptOpenModel(params) {
+  calls.push(params);
+  return structuredClone(params.committed_assembly_catalog_refs ? next : full);
+}}});
+const scoped = {runtime:'queue',read_only:true,recursive:true,recursive_roots:['pid:1'],assembly_projection:true};
+assert.deepEqual(await realBridge.adopt_open_model({...scoped,committed_assembly_catalog_refs:true}),full);
+assert(!Object.hasOwn(calls[0],'committed_assembly_catalog_refs'));
+assert.deepEqual(await realBridge.readCommittedAssembly(scoped),full);
+assert.equal(calls[1].committed_assembly_catalog_refs,true);
+next=full;
+assert.deepEqual(await realBridge.readCommittedAssembly(scoped),full,'older hosts return the full adoption');
+next=structuredClone(packed);
+next.assembly_catalog_refs.report=[];
+await assert.rejects(realBridge.readCommittedAssembly(scoped),{code:'MODEL_GRAPH_INTEGRITY_ERROR'});
+console.log('Internal committed assembly catalog references restore the original projection and preserve public and legacy reads.');

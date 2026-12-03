@@ -56,8 +56,8 @@ function sourceDetails(source) {
     if(generic){assertTraditionalAssemblyRuleBinding(source.rule_binding);if(source.rendering_version!==TRADITIONAL_RENDER_VERSION)fail('Stored generic rendering version is unavailable; explicit migration is required.');}
     if(source.task.kind==='traditional_timber')assertYfRuleBinding(source.rule_binding);
     const timber=source.task.kind==='traditional_timber';
-    const legacy=timber&&!source.rendering_version;
-    if(timber&&source.rendering_version&&source.rendering_version!=='timber-render.v2')fail('Unsupported stored timber rendering version.');
+    const legacy=timber&&(!source.rendering_version||source.rendering_version==='timber-render.v1');
+    if(timber&&source.rendering_version&&!['timber-render.v1','timber-render.v2'].includes(source.rendering_version))fail('Unsupported stored timber rendering version.');
     const task=legacy?{...source.task,parameters:{...source.task.parameters,tile_detail:'detailed'}}:source.task;
     const compiled = compileModelAccessibilityTask(task,{timberLegacyRendering:legacy});
     let bundle = compiled.bundle;
@@ -130,6 +130,38 @@ function designFor({ modelKey, modelGraph, entries, parameters, rules }) {
       erase_before_rebuild: false, rebuild_template: [], lineage: { assembly_definition: entries[0].logical_definition } }] });
 }
 
+// A root fingerprint protects the complete building. These small, optional
+// member fingerprints let a rejected conversion identify a particular assembly.
+function timberMemberFingerprints(entry, graph) {
+  if (!['traditional_timber','traditional_assembly'].includes(entry.source.task?.kind) ||
+      !graph.completeness.assembly_scope_complete || !entry.target.entity_path) return null;
+  const prefix = entry.source.task.id + '-';
+  const logicalIds = new Map(Object.entries(entry.identity_map).map(([id, ref]) => [ref, id]));
+  const members = [];
+  for (const node of graph.nodes) {
+    if (node.node_type !== 'occurrence' || node.entity_type !== 'component_instance' || node.parent_entity_path !== entry.target.entity_path) continue;
+    const id = logicalIds.get(node.reference);
+    const subtree = node.geometry_summary?.subtree_digest;
+    if (!id?.startsWith(prefix) || !/^sha256:[0-9a-f]{64}$/.test(subtree || '')) continue;
+    const fingerprint = sha256Canonical({subtree, definition: actualDefinition(node), local_transform: node.transformation,
+      material: node.material, tag: node.tag, visible: node.visible});
+    members.push({part_id: id.slice(prefix.length), entity_path: node.entity_path, fingerprint});
+  }
+  return members;
+}
+
+export function changedTimberSourceMembers(entry, graph) {
+  if (!entry.member_fingerprints?.length) return [];
+  const observed = timberMemberFingerprints(entry, graph);
+  if (!observed) return [];
+  const byPath = new Map(observed.map(row => [row.entity_path, row]));
+  return entry.member_fingerprints.flatMap(({part_id, entity_path, fingerprint}) => {
+    const row = byPath.get(entity_path);
+    if (row?.part_id === part_id && row.fingerprint === fingerprint) return [];
+    return [{part_id, entity_path, status: row?.part_id === part_id ? 'fingerprint_changed' : 'original_binding_missing'}];
+  });
+}
+
 /** Call only at the trusted creation readback, before handing the model to an
  * agent. Persist privately. Hashes detect corruption, not client authenticity.
  * Supplying a current graph later to this function is NOT reconciliation. */
@@ -155,7 +187,11 @@ export function captureDefinitionParameterSource({ creationTaskId, modelKey, mod
       source_definition: actualDefinition(node), definition_map: clone(definitionMap), identity_map:clone(identityMap), source: clone(source) };
   });
   if (new Set(entries.map(entry => sha256Canonical(entry.target))).size !== entries.length) fail('Creation roots must bind to distinct actual instances.');
-  for (const entry of entries) entry.design_graph = designFor({ modelKey, modelGraph, entries: [entry], parameters, rules });
+  for (const entry of entries) {
+    entry.design_graph = designFor({ modelKey, modelGraph, entries: [entry], parameters, rules });
+    const fingerprints = timberMemberFingerprints(entry, modelGraph);
+    if (fingerprints?.length) entry.member_fingerprints = fingerprints;
+  }
   return seal({ version: VERSION, creation_task_id: creationTaskId, model_key: modelKey, runtime: modelGraph.runtime,
     readback_projection: modelGraph.completeness.assembly_scope_complete ? 'assembly-merkle.v2' : 'full_geometry',
     initial_model_revision: modelGraph.model_revision, creation_document_hash: sha256Canonical(creationDocument), material_map: clone(materialMap), entries,
@@ -164,17 +200,26 @@ export function captureDefinitionParameterSource({ creationTaskId, modelKey, mod
 
 /** Move identity only after a server-verified saved receipt and unchanged actual
  * readback. Existing subtree baselines are compared before any graph is rebuilt. */
-export function rebindDefinitionParameterSource({ sourceRecord, currentModelGraph, modelKey, savedReceipt } = {}) {
+export function assertSavedParameterSourceRecord({ sourceRecord, currentModelGraph, modelKey, savedReceipt } = {}) {
   verifyRecord(sourceRecord); complete(currentModelGraph);
   if (!isVerifiedModelAccessibilitySavedReceipt(savedReceipt)) throw new AgentContractError('ARTIFACT_INTEGRITY_ERROR', 'Only a server-read signed saved receipt can rebind parameter identity.');
   const binding = savedParameterBindingForSource(savedReceipt, sourceRecord.creation_task_id);
   if (!binding) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'This delivery has no verifiable saved parameter source binding; current geometry cannot recreate a missing creation baseline.');
   if (binding.creation_task_id !== sourceRecord.creation_task_id || binding.source_record_hash !== sourceRecord.source_record_hash
     || binding.model_key !== sourceRecord.model_key || binding.runtime !== sourceRecord.runtime || binding.parameter_revision !== sourceRecord.parameter_revision || currentModelGraph.runtime !== sourceRecord.runtime
-    || savedReceipt.post_save_revision !== currentModelGraph.model_revision || !/^model_[0-9a-f]{32}$/.test(modelKey || '')) {
+    || !/^model_[0-9a-f]{32}$/.test(modelKey || '')) {
     throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Saved parameter version or current model revision differs from its creation source.');
   }
-  assertDefinitionParameterSourceUnchanged({ sourceRecord, currentModelGraph });
+}
+export function assertSavedParameterSourceBinding(options = {}) {
+  assertSavedParameterSourceRecord(options);
+  assertDefinitionParameterSourceUnchanged(options);
+}
+export function rebindDefinitionParameterSource({ sourceRecord, currentModelGraph, modelKey, savedReceipt } = {}) {
+  assertSavedParameterSourceBinding({sourceRecord,currentModelGraph,modelKey,savedReceipt});
+  if (savedReceipt.post_save_revision !== currentModelGraph.model_revision) {
+    throw new AgentContractError('MODEL_REVISION_MISMATCH', 'The current complete revision differs from the saved revision.');
+  }
   if (modelKey === sourceRecord.model_key) return clone(sourceRecord);
   const { source_record_hash, ...body } = clone(sourceRecord);
   body.model_key = modelKey;
@@ -185,12 +230,18 @@ export function rebindDefinitionParameterSource({ sourceRecord, currentModelGrap
   return seal(body);
 }
 
-export function assertDefinitionParameterSourceUnchanged({ sourceRecord, currentModelGraph } = {}) {
+export function assertDefinitionParameterSourceUnchanged({ sourceRecord, currentModelGraph, selectedRootPath } = {}) {
   verifyRecord(sourceRecord); complete(currentModelGraph);
   if (sourceRecord.runtime !== currentModelGraph.runtime) throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Parameter source runtime changed.');
-  for (const entry of sourceRecord.entries) {
+  const selected = selectedRootPath ? sourceRecord.entries.filter(entry => entry.target.entity_path === selectedRootPath) : sourceRecord.entries;
+  if (!selected.length) fail('Selected root is absent from this captured source.');
+  for (const entry of selected) {
     if (actualDefinition(resolve(currentModelGraph, entry.target)) !== entry.source_definition
-      || compareDesignBindingFingerprints(entry.design_graph, currentModelGraph).length) throw new AgentContractError('MODEL_REVISION_MISMATCH', 'Preserve manual or external changes; saved continuation cannot reset a changed parameter baseline.');
+      || compareDesignBindingFingerprints(entry.design_graph, currentModelGraph).length) {
+      const changed = changedTimberSourceMembers(entry, currentModelGraph);
+      throw new AgentContractError('MODEL_REVISION_MISMATCH', 'The trusted root differs from its original geometry. The selected building was preserved.',
+        {details: {root: entry.target, logical_id: entry.logical_instance_id, ...(changed.length ? {changed_members: changed} : {})}});
+    }
   }
 }
 
@@ -256,6 +307,9 @@ export function acceptDefinitionParameterEdit({ sourceRecord, edit, applied } = 
       entry.source = clone(edit.next_source); entry.source_definition = actualDefinition(node);
       entry.definition_map={...entry.definition_map,...clone(edit.change_plan.assembly_rebuild.definition_map)};
       entry.identity_map=clone(edit.change_plan.assembly_rebuild.identity_map);
+      const fingerprints = timberMemberFingerprints(entry, graph);
+      if (fingerprints?.length) entry.member_fingerprints = fingerprints;
+      else delete entry.member_fingerprints;
       const detail = sourceDetails(entry.source);
       entry.design_graph = designFor({ modelKey: result.model_key, modelGraph: graph, entries: [entry], ...detail });
     } else {

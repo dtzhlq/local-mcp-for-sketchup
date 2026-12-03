@@ -29,7 +29,11 @@
     "ALMA_SKETCHUP_HTTP_TOOL_TIMEOUT_MS",
     "ALMA_SKETCHUP_WORKSPACE_ROOT"
   ],
+  "docs/staged-pbr-package.md": [
+    "ALMA_SKETCHUP_APPEARANCE_PBR_PACKAGE_ROOT"
+  ],
   "src/model-accessibility-appearance.mjs": [
+    "ALMA_SKETCHUP_APPEARANCE_PBR_PACKAGE_ROOT",
     "ALMA_SKETCHUP_APPEARANCE_CATALOG_PATH",
     "ALMA_SKETCHUP_APPEARANCE_STYLE_PATH",
     "alma_appearance_"
@@ -71,6 +75,7 @@
     "alma_sketchup_mcp"
   ],
   "src/paths.mjs": [
+    "ALMA_SKETCHUP_HOST_YEAR",
     "ALMA_SKETCHUP_QUEUE_DIR",
     "ALMA_SKETCHUP_RESPONSE_DIR",
     "ALMA_SKETCHUP_STATE_DIR"
@@ -86,6 +91,7 @@
   ],
   "src/mcp-server.mjs": [
     "ALMA_SKETCHUP_ENABLE_RUBY_EXPERT",
+    "ALMA_SKETCHUP_HOST_YEAR",
     "Alma"
   ],
   "src/bridge.mjs": [
@@ -208,6 +214,7 @@
   "sketchup_plugin/alma_sketchup_mcp.rb": [
     "ALMA_SKETCHUP_ENABLE_RUBY_EXPERT",
     "ALMA_SKETCHUP_MAX_OPERATIONS",
+    "ALMA_SKETCHUP_STATE_DIR",
     "Alma",
     "AlmaSketchupMCP",
     "alma-sketchup-model",
@@ -310,7 +317,8 @@
     "AlmaSketchupMCP"
   ],
   "sketchup_plugin/alma_sketchup_mcp/model_revision.rb": [
-    "AlmaSketchupMCP"
+    "AlmaSketchupMCP",
+    "alma-hatch-revision"
   ],
   "docs/tool-registry.md": [
     "ALMA_SKETCHUP_ENABLE_RUBY_EXPERT",
@@ -400,6 +408,10 @@
   "test/version-contract.mjs": [
     "alma_sketchup_mcp"
   ],
+  "test/ruby/exchange_options_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
   "test/ruby/revision_snapshot_cost_test.rb": [
     "AlmaSketchupMCP",
     "alma_sketchup_mcp"
@@ -414,6 +426,7 @@
     "alma_sketchup_mcp"
   ],
   "test/ruby/build_runtime_profile_test.rb": [
+    "Alma",
     "AlmaSketchupMCP",
     "alma_sketchup_mcp"
   ],
@@ -547,6 +560,7 @@
   "INSTALL_FOR_AGENTS.md": [
     "ALMA_SKETCHUP_AGENT_ALLOWED_RUNTIMES",
     "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_HOST_YEAR",
     "alma_sketchup_mcp"
   ],
   "sketchup_plugin/alma_sketchup_mcp/model_geometry.rb": [
@@ -584,7 +598,8 @@
   ],
   "scripts/verify-windows-installed-bundle.mjs": [
     "ALMA_SKETCHUP_AGENT_ALLOWED_RUNTIMES",
-    "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION"
+    "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_HOST_YEAR"
   ],
   "docs/traditional-timber/ASSEMBLY.md": [
     "ALMA_SKETCHUP_DEVELOPMENT_ALLOWED_RISKS",
@@ -610,6 +625,213 @@
     "ALMA_SKETCHUP_RESPONSE_DIR"
   ],
   "test/ruby/queue_timing_test.rb": [
+    "alma_sketchup_mcp"
+  ],
+  "docs/native-procedures-2027.md": [
+    "AlmaSketchupMCP"
+  ],
+  "docs/native-procedures-validation-2026-11-02.md": [
+    "Alma"
+  ],
+  "examples/native-procedures/external_square.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "scripts/qa-native-procedure-creation.mjs": [
+    "ALMA_SKETCHUP_",
+    "ALMA_SKETCHUP_AGENT_ALLOWED_RUNTIMES",
+    "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_DEVELOPMENT_AUTHORIZATION_REF",
+    "ALMA_SKETCHUP_DEVELOPMENT_MAX_AFFECTED_INSTANCES",
+    "ALMA_SKETCHUP_DEVELOPMENT_MODEL_AUTO_APPROVAL",
+    "ALMA_SKETCHUP_DEVELOPMENT_MODEL_ROOTS",
+    "ALMA_SKETCHUP_HOST_YEAR",
+    "ALMA_SKETCHUP_STATE_DIR"
+  ],
+  "scripts/qa-host/desktop-observers.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "scripts/qa-host/legacy-2026.mjs": [
+    "ALMA_SKETCHUP_",
+    "ALMA_SKETCHUP_AGENT_ALLOWED_RUNTIMES",
+    "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_ALLOW_DIRECT_EXPERT_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_HOST_YEAR",
+    "ALMA_SKETCHUP_STATE_DIR"
+  ],
+  "scripts/qa-host/legacy-2026.rb": [
+    "ALMA_SKETCHUP_STATE_DIR",
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "scripts/qa-host/native-panel.rb": [
+    "ALMA_SKETCHUP_STATE_DIR",
+    "AlmaSketchupMCP"
+  ],
+  "scripts/qa-host/README.md": [
+    "ALMA_SKETCHUP_STATE_DIR"
+  ],
+  "scripts/qa-host/windows-2026.ps1": [
+    "ALMA_SKETCHUP_HOST_YEAR",
+    "ALMA_SKETCHUP_STATE_DIR",
+    "alma_sketchup_mcp"
+  ],
+  "scripts/traditional-timber/native-ui-qa.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "scripts/traditional-timber/native-window-bay-fixture.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "scripts/traditional-timber/qa-legacy-upgrade-observer.rb": [
+    "AlmaLegacyUpgradeObserver",
+    "AlmaSketchupMCP"
+  ],
+  "scripts/traditional-timber/qa-legacy-upgrade.md": [
+    "AlmaLegacyUpgradeObserver"
+  ],
+  "scripts/traditional-timber/qa-yf-measure.rb": [
+    "AlmaSketchupMCP",
+    "AlmaYfNativeQA"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/desktop_2027.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/exchange_options.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/native_procedure_controls.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/native_procedure_operations.rb": [
+    "AlmaSketchupMCP",
+    "alma_last_generation_error"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/native_procedure_registry.rb": [
+    "AlmaSketchupMCP",
+    "alma_last_generation_error",
+    "alma_native_family_id",
+    "alma_native_generation_stack"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_generic_fields.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_generic_procedures.rb": [
+    "AlmaSketchupMCP",
+    "AlmaTimberGeneric",
+    "alma_last_generation_error",
+    "alma_native_generation_stack"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_linear_procedures.rb": [
+    "AlmaSketchupMCP",
+    "AlmaTimberLinear"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_part_graph.rb": [
+    "AlmaSketchupMCP",
+    "AlmaTimberRules"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_procedures.rb": [
+    "AlmaSketchupMCP",
+    "AlmaTimber"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_root_upgrade.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/timber_rule_compiler.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/yf_dian_graph.rb": [
+    "AlmaSketchupMCP"
+  ],
+  "sketchup_plugin/alma_sketchup_mcp/yf_dian_procedures.rb": [
+    "AlmaSketchupMCP",
+    "AlmaYfDian",
+    "alma_last_generation_error",
+    "alma_native_generation_stack"
+  ],
+  "src/installer/agent-config.mjs": [
+    "ALMA_SKETCHUP_HOST_YEAR"
+  ],
+  "test/agent-install-entry-doc.mjs": [
+    "ALMA_SKETCHUP_HOST_YEAR"
+  ],
+  "test/configure-client.mjs": [
+    "ALMA_SKETCHUP_HOST_YEAR"
+  ],
+  "test/desktop-2027-package-contents.mjs": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/native-procedures.mjs": [
+    "alma-native-procedures"
+  ],
+  "test/native-timber-rule-worker.mjs": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/native-timber-selection.mjs": [
+    "Alma"
+  ],
+  "test/ruby/native_procedure_operations_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/native_procedure_registry_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_last_generation_error",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/timber_linear_recipe_probe.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/timber_procedures_test.rb": [
+    "AlmaSketchupMCP",
+    "AlmaTimberGeneric",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/timber_root_upgrade_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/yf_dian_rule_probe.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/guarded_assembly_summary_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/yf_member_edit_test.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "test/ruby/yf_qa_meter_probe.rb": [
+    "AlmaSketchupMCP",
+    "AlmaYfNativeQA"
+  ],
+  "test/ruby/yf_summary_cost_probe.rb": [
+    "AlmaSketchupMCP",
+    "alma_sketchup_mcp"
+  ],
+  "docs/desktop-2027-modeling.md": [
+    "Alma"
+  ],
+  "scripts/qa-host/verify-built-in-lifecycle.mjs": [
+    "ALMA_SKETCHUP_",
+    "ALMA_SKETCHUP_AGENT_ALLOWED_RUNTIMES",
+    "ALMA_SKETCHUP_AGENT_ALLOW_QUEUE_MUTATION",
+    "ALMA_SKETCHUP_DEVELOPMENT_AUTHORIZATION_REF",
+    "ALMA_SKETCHUP_DEVELOPMENT_MAX_AFFECTED_INSTANCES",
+    "ALMA_SKETCHUP_DEVELOPMENT_MODEL_AUTO_APPROVAL",
+    "ALMA_SKETCHUP_DEVELOPMENT_MODEL_ROOTS",
+    "ALMA_SKETCHUP_HOST_YEAR",
+    "ALMA_SKETCHUP_STATE_DIR"
+  ],
+  "test/late-reviewed-timber-update.mjs": [
+    "Alma"
+  ],
+  "test/ruby/yf_feedback_overlay.rb": [
+    "AlmaSketchupMCP",
     "alma_sketchup_mcp"
   ]
 }

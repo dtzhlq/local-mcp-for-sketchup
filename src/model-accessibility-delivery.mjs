@@ -63,6 +63,11 @@ export async function deliverModelAccessibilityTask({ bridge, taskStore, taskId,
     if (typeof runtime.getSessionState !== 'function') fail('HANDSHAKE_INVALID', 'Delivery requires an actual session-state read.');
     const before = await runtime.getSessionState();
     assertSourceState(before, binding);
+    // Only a host-reported version can qualify the saved document for later
+    // cross-version continuation. Older transports without this field can still deliver.
+    const writerVersion = before.sketchup_version;
+    const writer = /^\d{2}\.\d+(?:\.\d+)*$/.test(writerVersion ?? '') ? {saved_by_sketchup:writerVersion} : {};
+    if (SHA.test(before.model_geometry_digest || '')) writer.saved_geometry_digest=before.model_geometry_digest;
     try {
       // A task owns exactly one never-reused directory. Even an interrupted
       // claim with no journal is held for inspection, never retried as a save.
@@ -74,7 +79,7 @@ export async function deliverModelAccessibilityTask({ bridge, taskStore, taskId,
     await syncDirectory(deliveriesRoot);
     await assertRealDirectory(directory);
     const intent = { ...immutable, kind: 'save_intent', claimed_at: new Date().toISOString(),
-      session_contract_hash: sha256Canonical(sessionContract), before_identity: structuredClone(before.model_identity),
+      session_contract_hash: sha256Canonical(sessionContract), before_identity: structuredClone(before.model_identity), ...writer,
       ...parameterBindings };
     await writeSigned(taskStore, journalPath, intent);
     await syncDirectory(directory);
@@ -87,7 +92,7 @@ export async function deliverModelAccessibilityTask({ bridge, taskStore, taskId,
       assertSavedState(after, binding, target);
       const file = await hashFile(target);
       const receipt = { ...immutable, kind: 'saved_receipt', saved_at: new Date().toISOString(),
-        file, save_confirmed: true, post_save_revision: after.model_revision,
+        file, save_confirmed: true, post_save_revision: after.model_revision, ...writer,
         ...(intent.parameter_binding ? { parameter_binding: intent.parameter_binding } : {}),
         ...(intent.scene_parameter_bindings ? { scene_parameter_bindings: intent.scene_parameter_bindings } : {}),
         after_identity: structuredClone(after.model_identity), save_intent_hash: sha256Canonical(intent) };
@@ -176,8 +181,10 @@ export async function readVerifiedModelAccessibilitySavedReceipt({ taskStore, de
   if (receipt.save_confirmed !== true || receipt.save_intent_hash !== sha256Canonical(intent)
     || !SHA.test(receipt.post_save_revision || '') || receipt.post_save_revision !== intent.source_binding?.model_revision
     || path.resolve(receipt.after_identity?.source_path || '') !== target) fail('ARTIFACT_INTEGRITY_ERROR', 'Saved-file receipt does not match its fixed file or save intent.');
+  if (intent.saved_by_sketchup !== receipt.saved_by_sketchup || intent.saved_geometry_digest !== receipt.saved_geometry_digest) fail('ARTIFACT_INTEGRITY_ERROR', 'Saved writer version differs from the signed save intent.');
   assertSavedParameterBindings(intent, receipt);
-  const file = await hashFile(target);
+  let savedFileVersion;
+  const file = await hashFile(target, bytes=>{savedFileVersion=skpHeaderVersion(bytes);});
   if (canonicalJson(file) !== canonicalJson(receipt.file)) fail('ARTIFACT_INTEGRITY_ERROR', 'The delivered bytes changed after their confirmed save.');
   // Legacy initial-creation receipts already sign the exact accepted native
   // revision. Only the unchanged creation-time source at parameter revision 0
@@ -198,7 +205,7 @@ export async function readVerifiedModelAccessibilitySavedReceipt({ taskStore, de
       parameter_binding_evidence = 'legacy_signed_initial_revision_and_server_creation_baseline';
     }
   }
-  const proof = { ...receipt, file_path: target, ...(parameter_binding ? { parameter_binding } : {}), parameter_binding_evidence,
+  const proof = { ...receipt, file_path: target, ...(savedFileVersion ? {saved_file_format:savedFileVersion} : {}), ...(parameter_binding ? { parameter_binding } : {}), parameter_binding_evidence,
     parameter_continuation_available: Boolean(parameter_binding || receipt.scene_parameter_bindings?.length) };
   verifiedSavedReceipts.set(proof, sha256Canonical(proof));
   return proof;
@@ -313,6 +320,7 @@ async function replaySaved({ taskStore, directory, target, journalPath, receiptP
   assertImmutable(receipt, immutable, 'saved_receipt');
   if (receipt.save_confirmed !== true || receipt.save_intent_hash !== sha256Canonical(intent)
     || receipt.post_save_revision !== immutable.source_binding.model_revision) fail('ARTIFACT_INTEGRITY_ERROR', 'The delivery receipt does not match its save intent.');
+  if (intent.saved_by_sketchup !== receipt.saved_by_sketchup || intent.saved_geometry_digest !== receipt.saved_geometry_digest) fail('ARTIFACT_INTEGRITY_ERROR', 'Saved writer version differs from the signed save intent.');
   assertSavedParameterBindings(intent, receipt);
   const file = await hashFile(target);
   if (canonicalJson(file) !== canonicalJson(receipt.file)) fail('ARTIFACT_INTEGRITY_ERROR', 'The delivered file changed after its confirmed save.');
@@ -341,13 +349,24 @@ async function publicSavedResult(taskStore, taskId, target, receipt, replayed) {
     release_acceptance: false };
 }
 
-async function hashFile(filePath) {
+// Older signed deliveries have no writer field. Read only the two length-
+// prefixed UTF-16LE tokens found in the authenticated 2026/2027 SKP header.
+export function skpHeaderVersion(bytes) {
+  const marker=Buffer.from([0xff,0xfe,0xff]);
+  if(bytes.length<42 || !bytes.subarray(0,3).equals(marker) || bytes[3]!==14 ||
+      bytes.toString('utf16le',4,32)!=='SketchUp Model' || !bytes.subarray(32,35).equals(marker)) return null;
+  const end=36+bytes[35]*2;
+  if(bytes[35]>32 || end>bytes.length) return null;
+  return /^\{(\d{2}\.\d+\.\d+)\}$/.exec(bytes.toString('utf16le',36,end))?.[1] ?? null;
+}
+async function hashFile(filePath, inspectBytes) {
   let handle;
   try {
     handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0 || stat.nlink !== 1) fail('ARTIFACT_INTEGRITY_ERROR', 'The delivery file must be a nonempty unlinked regular file.');
     const bytes = await handle.readFile();
+    if (inspectBytes) inspectBytes(bytes);
     const after = await handle.stat();
     if (stat.size !== bytes.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) fail('ARTIFACT_INTEGRITY_ERROR', 'The saved file changed while its checksum was read.');
     return { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };

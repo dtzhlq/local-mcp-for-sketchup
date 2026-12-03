@@ -419,6 +419,7 @@ export async function runModelIteration(bridge, {
       result: evaluated.compiled?.result
     },
     nested_edit: nestedBeforeAdoption ? nestedEditSummary(nestedBeforeAdoption, nestedAfterAdoption, selectedReferences) : null,
+    ...(evaluated.snapshot.native_procedure_results?.length ? { native_procedure_bindings: evaluated.snapshot.native_procedure_results.map(({entity_path_before,entity_path_after}) => ({entity_path_before,entity_path_after})) } : {}),
     target_validation: nestedTargetValidation
   };
   await writeJsonArtifact(artifacts, 'manifest', path.join(reportDir, 'manifest.json'), manifest);

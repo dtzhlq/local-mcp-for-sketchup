@@ -109,11 +109,11 @@ const BASE_TOOL_REGISTRY = [
   },
   {
     name: 'get_docs',
-    description: 'Return progressively scoped safe SketchUp documentation by topic and detail level.',
+    description: 'Return progressively scoped safe SketchUp documentation by topic and detail level; native_procedures covers parametric modeling; desktop_2027 covers hatches, projected CRS, exchange and entity collections.',
     inputSchema: {
       type: 'object',
       properties: {
-        topic: { type: 'string', enum: ['overview', 'tools', 'dsl', 'coordinates', 'examples', 'snapshot', 'runtimes', 'agent_contract', 'model_graph', 'design_intent', 'visual_correction', 'agent_compatibility', 'existing_model_edit', 'copy_fast', 'image_artifacts', 'capabilities', 'all'], default: 'overview' },
+        topic: { type: 'string', enum: ['overview', 'tools', 'dsl', 'coordinates', 'examples', 'snapshot', 'runtimes', 'agent_contract', 'model_graph', 'design_intent', 'visual_correction', 'agent_compatibility', 'existing_model_edit', 'copy_fast', 'image_artifacts', 'native_procedures', 'desktop_2027', 'capabilities', 'all'], default: 'overview' },
         detail: { type: 'string', enum: ['summary', 'standard', 'full'], default: 'summary' },
         max_chars: { type: 'number', minimum: 256, maximum: 250000, default: 8000 }
       },
@@ -254,10 +254,11 @@ const BASE_TOOL_REGISTRY = [
           }
         },
         idempotency_key: { type: 'string', minLength: 1 },
-        inputs: { type: 'object', description: 'Common task: {task:{version:1,kind,id,units:"mm",parameters:{...},placement:{origin_mm:[x,y,z]}},runtime:"mock"|"queue"}. apply_native_appearance uses runtime=queue and appearance; discover workflows native_pbr/native_hdr for reviewed application, native closeup and unique SKP saving. Advanced inputs remain intent-specific.', properties: { task: { type: 'object' }, runtime: { type: 'string', enum: ['mock', 'queue'] },
+        inputs: { type: 'object', description: 'Common task: {task:{version:1,kind,id,units:"mm",parameters:{...},placement:{origin_mm:[x,y,z]}},runtime:"mock"|"queue"}. apply_native_appearance uses runtime=queue and appearance; discover workflows native_pbr/native_hdr for scope, native readback and saving a unique SKP. Advanced inputs remain intent-specific.', properties: { task: { type: 'object' }, runtime: { type: 'string', enum: ['mock', 'queue'] },
           saved_delivery_task_id: { type: 'string', pattern: '^task_[0-9a-f-]+$' }, connection_task_id: { type: 'string', pattern: '^task_[0-9a-f-]+$' },
           appearance: { type: 'object', additionalProperties: false, required: ['kind', 'rotation'], properties: {
             kind: { type: 'string', enum: ['native_pbr', 'native_hdr'] }, target: { type: 'string' }, preset: { type: 'string' },
+            pbr_package: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$' },
             texture_size_mm: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number', minimum: 0.1, maximum: 100000 } },
             rotation: { type: 'number', minimum: 0, maximum: 360 }, environment: { type: 'string' }, intensity: { type: 'number', minimum: 0, maximum: 10 }, scene_name: { type: 'string' }, capture_current_display: { type: 'boolean' }
           } } } }
@@ -436,10 +437,15 @@ const BASE_TOOL_REGISTRY = [
   },
   {
     name: 'get_model_info',
-    description: 'Return active model totals, bounding box, materials, tags, components, scenes, and warning summary.',
+    description: 'Read model totals and resources. With runtime=queue and desktop_2027={}, also read the native hatch library, default fill, and projected CRS. Request individual hatch targets, collection-local bounds or detailed procedures by definition persistent ID.',
     inputSchema: {
       type: 'object',
       properties: {
+        desktop_2027: { type: 'object', additionalProperties: false, properties: {
+          procedure_definition_ids: { type: 'array', maxItems: 16, uniqueItems: true, items: { type: 'string', pattern: '^[1-9][0-9]*$' } },
+          hatch_targets: { type: 'array', maxItems: 256, items: { type: 'object', required: ['kind'], additionalProperties: false, properties: { kind: { enum: ['material','entity','default'] }, ref: { type: 'string' } } } },
+          collections: { type: 'array', maxItems: 256, items: { type: 'object', required: ['scope'], additionalProperties: false, properties: { scope: { enum: ['model','output','control'] }, ref: { type: 'string' } } } }
+        } },
         runtime: { type: 'string', enum: ['mock', 'queue'], default: 'mock' },
         timeoutMs: { type: 'number' }
       }
@@ -487,6 +493,9 @@ const BASE_TOOL_REGISTRY = [
       properties: {
         recursive: { type: 'boolean', default: false, description: 'Also return nested occurrence paths. Group/instance/Face/Edge entries expose type-specific allowed operations and shared-definition policy metadata.' },
         recursive_limit: { type: 'number', default: 500 },
+        recursive_roots: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true,
+          items: { type: 'string', pattern: '^pid:[1-9][0-9]*$' },
+          description: 'Limit nested face and edge readback to exact root occurrences in a read-only queue inspection.' },
         structural_groups: { type: 'boolean', default: false, description: 'Return a bounded read-only projection of Group occurrences without materializing Face/Edge leaf entries.' },
         structural_group_limit: { type: 'integer', minimum: 1, maximum: 5000, default: 500 },
         fresh_manifold_paths: {
@@ -503,6 +512,12 @@ const BASE_TOOL_REGISTRY = [
         timeoutMs: { type: 'number' }
       },
       allOf: [
+        {
+          if: { required: ['recursive_roots'] },
+          then: { required: ['read_only', 'recursive', 'runtime'], properties: {
+            read_only: { const: true }, recursive: { const: true }, runtime: { const: 'queue' }
+          } }
+        },
         {
           if: {
             anyOf: [

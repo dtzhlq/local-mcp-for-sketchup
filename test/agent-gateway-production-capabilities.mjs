@@ -491,6 +491,19 @@ function assertTrustedProfileIntersection() {
     mixed_case_media: { media_type: 'Image/PNG', content: 'RAW-IMAGE-BYTES' }
   }, callerDowngrade, omissions);
   assert.equal(Object.hasOwn(projected, 'path'), false, 'file URLs are local file references, not network URLs');
+  const baySource = ['hall-enclosure', 'hall-west-window'];
+  const bayDestination = ['hall-enclosure', 'hall-inner-window'];
+  const bay = projectCapabilityValue({
+    yf_bay_change: {
+      conflicts: [{ path: baySource, parameters: { bars: 9 } }],
+      resolved: [{ path: baySource, to: bayDestination }, { path: [...baySource, '/private/model'], to: ['../other'] }]
+    },
+    unrelated: { conflicts: [{ path: baySource }] }
+  }, callerDowngrade);
+  assert.deepEqual(bay.yf_bay_change.conflicts[0].path, baySource);
+  assert.deepEqual(bay.yf_bay_change.resolved[0], { path: baySource, to: bayDestination });
+  assert.deepEqual(bay.yf_bay_change.resolved[1], { path: [], to: [] });
+  assert.deepEqual(bay.unrelated.conflicts[0].path, []);
   assert.equal(projected.note, 'https://example.invalid/?source=[local-path-omitted]');
   assert.equal(projected.embedded_file_url, 'Open [local-path-omitted] only after review.');
   assert.equal(projected.encoded_note, 'https://example.invalid/?source=[local-path-omitted]');

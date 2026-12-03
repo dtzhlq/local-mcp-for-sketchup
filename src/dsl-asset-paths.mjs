@@ -45,6 +45,11 @@ function materializeOperationAssetPaths(operation, repoRoot) {
     case 'material':
       rewriteMaterialTexturePaths(operation, (value) => toAbsoluteAssetPath(value, repoRoot));
       break;
+    case 'hatch_define':
+    case 'hatch_update':
+      rewritePathField(operation, 'path', repoRoot);
+      if (operation.properties) for (const key of ['texture_file', 'pattern_file']) rewritePathField(operation.properties, key, repoRoot);
+      break;
     case 'environment_define':
     case 'style_load':
       rewritePathField(operation, 'path', repoRoot);

@@ -51,7 +51,7 @@ export function buildSubsidiary(b,p,u,l){
    c.push(b.beam(`${key}-post-${i}`,point(pt.distance,foot),point(pt.distance,top),16*f,16*f,'subsidiary_short_post','Detail_Oak','FIG13:subsidiary beam/post topology; selected support seats'));
   }
  };
- for(const side of [-1,1])for(let i=0;i<l.grid.length;i++)addBay(`sub-bay-${side}-${i}`,{origin:[l.grid[i]-Math.sign(l.grid[i])*s.height*.01,0,0],angle:side*90});
+ for(const side of [-1,1])for(let i=0;i<l.grid.length;i++)addBay(`sub-bay-${side}-${l.stationIds[i]}`,{origin:[l.grid[i]-Math.sign(l.grid[i])*s.height*.01,0,0],angle:side*90});
  for(const side of [-1,1])for(const y of [-l.depth/2,0,l.depth/2])addBay(`sub-end-bay-${side}-${y}`,{origin:[side*s.ridgeHalf,y,0],angle:side>0?0:180});
  // Rafters, fly rafters, boards and tiles all consume this one support surface.
  c.push(buildRoof(b,p,u,s,{subsidiary:true}));

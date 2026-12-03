@@ -1,13 +1,14 @@
-import { YF_RULES, columnRiseChi, roofSupportBacks } from './yf-rules.mjs';
+import { YF_RULES, defaultYfBayLayout, columnRiseChi, roofSupportBacks } from './yf-rules.mjs';
 import { ringsMesh } from './solids.mjs';
 import { moonBeam, saddleBeam } from './beams.mjs';
 import { bracket, bracketSeats } from './brackets.mjs';
 
-export function hallLayout(p,u) {
-  const widths=[p.side_bay_chi,p.side_bay_chi,p.middle_bay_chi,p.side_bay_chi,p.side_bay_chi].map(v=>v*u.chi);
+export function hallLayout(p,u,topology=defaultYfBayLayout(p.side_bay_pairs)) {
+  const {bay_ids:bayIds,station_ids:stationIds,middle_bay_id:middleBayId}=topology;
+  const widths=bayIds.map(id=>(id===middleBayId?p.middle_bay_chi:p.side_bay_chi)*u.chi);
   const width=widths.reduce((a,b)=>a+b,0), depth=8*p.step_chi*u.chi, height=p.column_height_chi*u.chi;
   const grid=[-width/2];for(const w of widths)grid.push(grid.at(-1)+w);
-  const tops=grid.map((x,i)=>({x:x-Math.sign(x)*height*.01,z:height+columnRiseChi(i)*u.chi}));
+  const tops=grid.map((x,i)=>({x:x-Math.sign(x)*height*.01,z:height+columnRiseChi(i,p.side_bay_pairs)*u.chi}));
   const y=depth/2-height*.008, projection=60*u.fen, ex=tops.at(-1).x+projection, ey=y+projection;
   const ridgeHalf=ex-ey, step=p.step_chi*u.chi;
   const seats=bracketSeats(), eave=height+seats.liaoyanBack*u.fen;
@@ -24,12 +25,15 @@ export function hallLayout(p,u) {
     const a=supports[i-1],z=supports[i];
     return a.z+(z.z-a.z)*(d-a.distance)/(z.distance-a.distance)+riseAt(x);
   };
-  return {widths,width,depth,height,grid,tops,y,ex,ey,ridgeHalf,supports,roofZ,riseAt,seats,innerY:step};
+  return {bayIds,stationIds,middleBayId,widths,width,depth,height,grid,tops,y,ex,ey,ridgeHalf,supports,roofZ,riseAt,seats,innerY:step};
 }
 
 function column(b,key,base,top,radius,fen,{corner=false}={}) {
   // Horizontal head and foot planes, with side-foot inclination in their
   // centers. The upper third is divided into thirds for the shuttle profile.
+  const dimensions=b.memberDimensions(key,{column_diameter_mm:2*radius});
+  radius=dimensions.column_diameter_mm/2;
+  if(2*radius<(corner?36:32)*fen) throw Error('Column diameter must accommodate its ludou shoulder.');
   const ludouFoot=(corner?28:24)*fen, shoulder=(ludouFoot+8*fen)/(2*radius);
   const tightAt=1-4*fen/(top[2]-base[2]);
   const sections=[[0,1],[2/3,1],[7/9,1-(1-shoulder)/3],
@@ -49,27 +53,28 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
   // Do not silently promote an unresolved seat schedule to a sourced hall.
   if(!allowUnresolvedDraft&&!['frozen','released'].includes(YF_RULES.status))throw new Error('YF_FRAME_UNRESOLVED: mingfu/caofu bearing schedule is not ready for a release model');
   const f=u.fen, s=u.subsidiary_fen, C=u.chi, c=[];
+  const lastStation=l.stationIds.length-1;
   const ordinary=bracket(b,'main-column-bracket',f);
   const riding=bracket(b,'main-riding-column-bracket',f,{beamBearing:true});
   const infill=bracket(b,'main-intercolumn-bracket',f,{intercolumn:true});
   const internal=bracket(b,'main-inner-bracket',f,{innerOnly:true,beamBearing:true});
   const corner=bracket(b,'main-corner-bracket',f,{corner:true});
   for(let i=0;i<l.grid.length;i++)for(const side of [-1,1]){
-    const top=[l.tops[i].x,side*l.y,l.tops[i].z], key=`main-column-${i}-${side}`;
-    c.push(b.at(column(b,key,[l.grid[i],side*l.depth/2,0],top,43.5*f/2,f,{corner:i===0||i===5}),key));
-    c.push(b.at(i===0||i===5?corner:riding,`${key}-bracket`,top,(i===0||i===5)?(i===5?(side>0?0:270):(side>0?90:180)):(side>0?0:180)));
+    const top=[l.tops[i].x,side*l.y,l.tops[i].z], key=`main-column-${l.stationIds[i]}-${side}`;
+    c.push(b.at(column(b,key,[l.grid[i],side*l.depth/2,0],top,43.5*f/2,f,{corner:i===0||i===lastStation}),key));
+    c.push(b.at(i===0||i===lastStation?corner:riding,`${key}-bracket`,top,(i===0||i===lastStation)?(i===lastStation?(side>0?0:270):(side>0?90:180)):(side>0?0:180)));
     b.anchor(`${key}-head`,top);
   }
   // One interior longitudinal column line, never a mirrored pair of lines.
-  for(let i=1;i<5;i++){
-    const x=l.tops[i].x, key=`inner-column-${i}`, top=[x,l.innerY,l.tops[i].z];
+  for(let i=1;i<lastStation;i++){
+    const x=l.tops[i].x, key=`inner-column-${l.stationIds[i]}`, top=[x,l.innerY,l.tops[i].z];
     c.push(b.at(column(b,key,[l.grid[i],l.innerY,0],top,43.5*f/2,f),key));
     c.push(b.at(internal,`${key}-bracket`,top));
   }
-  for(const side of [-1,1])for(let i=0;i<5;i++){
-    const a=l.tops[i],d=l.tops[i+1], key=`main-bay-${i}-${side}`;
+  for(const side of [-1,1])for(let i=0;i<lastStation;i++){
+    const a=l.tops[i],d=l.tops[i+1], key=`main-bay-${l.bayIds[i]}-${side}`;
     c.push(b.beam(`${key}-lane`,[a.x,side*l.y,a.z-15*f],[d.x,side*l.y,d.z-15*f],20*f,30*f,'lane','Detail_Oak','YF5:lan-e'));
-    const n=i===2?2:1;
+    const n=l.bayIds[i]===l.middleBayId?2:1;
     for(let j=1;j<=n;j++){
       const t=j/(n+1), x=a.x+(d.x-a.x)*t, z=a.z+(d.z-a.z)*t;
       // All ludou bottoms share the column-head datum. The single-cai
@@ -89,10 +94,10 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
   // The caofu datum is carried by real longitudinal members. The wall
   // man-gong/small-dou top is 54 fen; two 15-fen fangs bring it to 84.
   for(const [name,y]of [['front',l.y],['rear',-l.y],['inner',l.innerY]]){
-    const first=name==='inner'?1:0,last=name==='inner'?4:5;
+    const first=name==='inner'?1:0,last=name==='inner'?lastStation-1:lastStation;
     for(let i=first;i<last;i++)for(const [role,base]of [['column_head_fang',54],['ya_cao_fang',69]]){
       const a=l.tops[i],z=l.tops[i+1];
-      c.push(b.beam(`${name}-${role}-${i}`,[a.x,y,a.z+(base+7.5)*f],[z.x,y,z.z+(base+7.5)*f],10*f,15*f,role,'Detail_Oak','YF4:13a;YF5:4a; selected paired fang seat schedule'));
+      c.push(b.beam(`${name}-${role}-${l.bayIds[i]}`,[a.x,y,a.z+(base+7.5)*f],[z.x,y,z.z+(base+7.5)*f],10*f,15*f,role,'Detail_Oak','YF4:13a;YF5:4a; selected paired fang seat schedule'));
     }
   }
   for(const side of [-1,1])for(const [role,base]of [['column_head_fang',54],['ya_cao_fang',69]]){
@@ -101,18 +106,19 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
   }
   // Mingfu support the ceiling layer. Caofu above them bear the purlins;
   // their long/short split follows the single off-center column line.
-  for(let i=1;i<5;i++){
+  for(let i=1;i<lastStation;i++){
+    const stationId=l.stationIds[i];
     const x=l.tops[i].x,frameDatum=l.tops[i].z,mingTop=frameDatum+75*f;
     for(const [tag,a,d,h]of [['long',-l.y,l.innerY,42],['short',l.innerY,l.y,42]]){
-      c.push(b.at(moonBeam(b,`mingfu-${i}-${tag}`,a,d,mingTop-h*f,h,f),`mingfu-${i}-${tag}-placed`,[x,0,0],90));
+      c.push(b.at(moonBeam(b,`mingfu-${stationId}-${tag}`,a,d,mingTop-h*f,h,f),`mingfu-${stationId}-${tag}-placed`,[x,0,0],90));
     }
     // Wall man-gong top 48 + small-dou body 6 + column-head fang 15
     // + selected ya-cao fang 15 = 84 fen. The short beam matches the opposing
     // main beam by YF5's same-depth provision. This is a declared reconstruction.
     const caobottom=frameDatum+84*f, z=caobottom+45*f;
     const seats=[-l.y,l.y].map(y=>({x:y,z:l.roofZ(x,y)-12.75*f}));
-    c.push(b.at(saddleBeam(b,`caofu-${i}`,-l.ey,l.ey,caobottom,45,f,seats,21),`caofu-${i}-placed`,[x,0,0],90));
-    b.anchor(`beam-layer-${i}`,[x,l.innerY,caobottom]);
+    c.push(b.at(saddleBeam(b,`caofu-${stationId}`,-l.ey,l.ey,caobottom,45,f,seats,21),`caofu-${stationId}-placed`,[x,0,0],90));
+    b.anchor(`beam-layer-${stationId}`,[x,l.innerY,caobottom]);
     // Upper six-, four- and two-rafter beams stand on short posts rather
     // than being held by a single full-height ridge pillar.
     let below=z;
@@ -120,15 +126,15 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
       const d=l.supports[level].distance, purlinBack=l.supports[level].z+l.riseAt(x);
       const h=(level===1?30:42)*f, bottom=Math.max(below,purlinBack-25.5*f-h);
       if(Math.abs(x)>l.ridgeHalf+d)continue;
-      for(const sign of [-1,1])if(bottom>below)c.push(b.beam(`shortpost-${i}-${level}-${sign}`,[x,sign*d,below],[x,sign*d,bottom],18*f,18*f,'short_post','Detail_Oak','YF5:shuzhu;FIG13'));
-      c.push(b.at(saddleBeam(b,`upper-beam-${i}-${level}`,-d-20*f,d+20*f,bottom,h/f,f,
-        [-d,d].map(y=>({x:y,z:purlinBack-12.75*f}))),`upper-beam-${i}-${level}-placed`,[x,0,0],90));
+      for(const sign of [-1,1])if(bottom>below)c.push(b.beam(`shortpost-${stationId}-${level}-${sign}`,[x,sign*d,below],[x,sign*d,bottom],18*f,18*f,'short_post','Detail_Oak','YF5:shuzhu;FIG13'));
+      c.push(b.at(saddleBeam(b,`upper-beam-${stationId}-${level}`,-d-20*f,d+20*f,bottom,h/f,f,
+        [-d,d].map(y=>({x:y,z:purlinBack-12.75*f}))),`upper-beam-${stationId}-${level}-placed`,[x,0,0],90));
       below=bottom+h;
     }
     if(Math.abs(x)<=l.ridgeHalf){
       const ridgeBottom=l.roofZ(x,0)-25.5*f;
-      c.push(b.beam(`ridge-post-${i}`,[x,0,below],[x,0,ridgeBottom],18*f,18*f,'ridge_post','Detail_Oak','FIG13'));
-      for(const sign of [-1,1])c.push(b.beam(`ridge-fork-${i}-${sign}`,[x,sign*l.supports[1].distance,below],[x,sign*8*f,ridgeBottom],10*f,15*f,'ridge_fork_brace','Detail_Oak','YF5:tuojiao;FIG13'));
+      c.push(b.beam(`ridge-post-${stationId}`,[x,0,below],[x,0,ridgeBottom],18*f,18*f,'ridge_post','Detail_Oak','FIG13'));
+      for(const sign of [-1,1])c.push(b.beam(`ridge-fork-${stationId}-${sign}`,[x,sign*l.supports[1].distance,below],[x,sign*8*f,ridgeBottom],10*f,15*f,'ridge_fork_brace','Detail_Oak','YF5:tuojiao;FIG13'));
     }
   }
   // End-wall dingfu tie each end column into the nearest transverse frame.
@@ -136,7 +142,7 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
   // This closes the previously unsupported return roof instead of relying on
   // purlins and a long hip beam to span the whole end bay by themselves.
   for(const sx of [-1,1]){
-    const frameIndex=sx>0?4:1,innerX=Math.abs(l.tops[frameIndex].x),outerX=l.tops.at(-1).x;
+    const frameIndex=sx>0?lastStation-1:1,innerX=Math.abs(l.tops[frameIndex].x),outerX=l.tops.at(-1).x;
     const innerBottom=l.tops[frameIndex].z+84*f,outerBottom=l.tops.at(-1).z+84*f;
     const bottomAt=x=>innerBottom+(outerBottom-innerBottom)*(x-innerX)/(outerX-innerX);
     for(const y of [-2*p.step_chi*C,0,2*p.step_chi*C]){
@@ -183,8 +189,11 @@ export function buildFrame(b,p,u,l,{allowUnresolvedDraft=false}={}) {
   const sub=bracket(b,'subsidiary-bracket',s,{subsidiary:true});
   const subcorner=bracket(b,'subsidiary-corner-bracket',s,{subsidiary:true,corner:true});
   const subgrid=[-l.width/2-gallery,...l.grid,l.width/2+gallery];
+  // Preserve the original 0..7 subsidiary station names. Newly allocated
+  // main station IDs have an s prefix and cannot collide with the gallery ends.
+  const subStationIds=['0',...l.stationIds.map(id=>/^\d+$/.test(id)?String(Number(id)+1):id),'7'];
   for(const side of [-1,1])for(let i=0;i<subgrid.length;i++){
-    const x=subgrid[i], y=side*(l.depth/2+gallery), key=`subsidiary-column-${i}-${side}`;
+    const x=subgrid[i], y=side*(l.depth/2+gallery), key=`subsidiary-column-${subStationIds[i]}-${side}`;
     const top=[x-Math.sign(x)*subheight*.01,y-side*subheight*.008,subheight];
     c.push(b.at(column(b,key,[x,y,0],top,43.5*s/2,s,{corner:i===0||i===subgrid.length-1}),key),b.at(i===0||i===subgrid.length-1?subcorner:sub,`${key}-bracket`,top,i===0?(side>0?90:180):i===subgrid.length-1?(side>0?0:270):side>0?0:180));
     if(i>0)c.push(b.beam(`${key}-lane`,[subgrid[i-1]-Math.sign(subgrid[i-1])*subheight*.01,top[1],subheight-15*s],[top[0],top[1],subheight-15*s],20*s,30*s,'subsidiary_lane','Detail_Oak','YF5'));

@@ -44,7 +44,7 @@
         },
         "version": {
           "type": "string",
-          "pattern": "^0\\.(3\\.0|4\\.[012])$"
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
         },
         "channel": {
           "const": "stable"
@@ -125,7 +125,7 @@
         },
         "tag": {
           "type": "string",
-          "pattern": "^v0\\.(3\\.0|4\\.[012])$"
+          "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
         },
         "public_tree_sha256": {
           "type": "string",
@@ -268,12 +268,25 @@
         "core_gate",
         "platforms"
       ],
+      "allOf": [
+        {
+          "if": { "required": ["validation_policy"], "properties": { "validation_policy": { "const": "desktop-native.v1" } } },
+          "then": { "properties": { "platforms": { "items": {
+            "if": { "properties": { "id": { "const": "darwin-arm64-sketchup-2027" } } },
+            "then": { "required": ["live_sketchup_2027"] },
+            "else": { "required": ["live_sketchup_2026"] }
+          } } } },
+          "else": { "properties": { "platforms": { "items": {
+            "required": ["live_sketchup_2026", "save_close_reopen_verified"]
+          } } } }
+        }
+      ],
       "properties": {
         "release_acceptance": {
           "type": "boolean"
         },
         "validation_policy": {
-          "enum": ["legacy-full.v1", "timber-v040-minimal.v1", "assembly-v041-minimal.v1", "workflow-v042-minimal.v1"]
+          "enum": ["legacy-full.v1", "timber-v040-minimal.v1", "assembly-v041-minimal.v1", "workflow-v042-minimal.v1", "desktop-native.v1"]
         },
         "core_gate": {
           "$ref": "#/$defs/evidence"
@@ -286,9 +299,7 @@
             "additionalProperties": false,
             "required": [
               "id",
-              "live_sketchup_2026",
               "signed_rbz_loaded",
-              "save_close_reopen_verified",
               "offline_after_install_verified",
               "evidence"
             ],
@@ -296,9 +307,11 @@
               "id": {
                 "enum": [
                   "darwin-arm64-sketchup-2026",
+                  "darwin-arm64-sketchup-2027",
                   "win32-x64-sketchup-2026"
                 ]
               },
+              "live_sketchup_2027": { "type": "boolean" },
               "live_sketchup_2026": {
                 "type": "boolean"
               },
@@ -430,6 +443,7 @@
         "id": {
           "enum": [
             "darwin-arm64-sketchup-2026",
+            "darwin-arm64-sketchup-2027",
             "win32-x64-sketchup-2026"
           ]
         },
@@ -446,7 +460,7 @@
           ]
         },
         "sketchup_major": {
-          "const": 2026
+          "enum": [2026, 2027]
         },
         "service_bundle": {
           "$ref": "#/$defs/artifact"
