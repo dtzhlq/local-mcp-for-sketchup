@@ -1,6 +1,6 @@
 import { AgentContractError, normalizeAgentError, sha256Canonical } from './agent-contract.mjs';
 import { randomUUID } from 'node:crypto';
-import { evaluateParameterDesign, isParameterDesignInputError, parameterDesignInputError, parameterDesignControlContract } from './parameter-design.mjs';
+import { evaluateParameterDesign, isParameterDesignInputError, parameterDesignInputError, parameterDesignControlContract, parameterCreationCapability, parameterSelectionResult } from './parameter-design.mjs';
 import { modelIdentityForAdoption, modelKeyForIdentity } from './model-identity.mjs';
 import { nativeProcedureMatchesReviewedParameters } from './existing-model-editing.mjs';
 
@@ -11,20 +11,35 @@ const sourceHash = inputs => sha256Canonical({ code: inputs.code, parameter_desi
   runtime: inputs.runtime, modeling_mode: inputs.modeling_mode, detail_spec: inputs.detail_spec || null,
   spec: inputs.spec || null, views: inputs.views || null });
 
+// Preflight and creation validate the same document without creating child
+// tasks. Bind correction guidance to this capability read, never to client data.
+export function evaluateParameterInput(inputs, runtime, capabilities) {
+  let document;
+  try {
+    if (inputs.code) {
+      try { document = JSON.parse(inputs.code); } catch {
+        if (inputs.modeling_mode === 'native_parametric') throw parameterDesignInputError('Provide valid JSON DSL in inputs.code; it must define the new root and its input geometry.', '/inputs/code', 'valid JSON DSL string');
+        fail('INVALID_ARGUMENT', 'Creation requires JSON DSL.');
+      }
+    }
+    return {selection:evaluateParameterDesign({ inputs, runtime, capabilities, document }), document};
+  } catch (error) {
+    if (isParameterDesignInputError(error)) {
+      const route = parameterCreationCapability({inputs,runtime,capabilities});
+      const requested = inputs.parameter_design?.procedure_type;
+      error.controlContract = parameterDesignControlContract(route.supported_procedures.includes(requested) ? requested : route.supported_procedures);
+    }
+    throw error;
+  }
+}
+
 export async function prepareParameterCreation(gateway, task) {
   if (task.private?.creation) return { task, handled: false };
   if (task.private?.parameter_creation) return { task: await continueParameterCreation(gateway, task), handled: true };
   const runtime = task.inputs.runtime || 'mock';
   if (runtime === 'queue' && !task.inputs.session_contract) fail('HANDSHAKE_REQUIRED', 'Connect to the intended SketchUp document before choosing its modeling mode or generating geometry.');
   const capabilities = (await gateway.bridge.get_capabilities({ runtime, timeoutMs: timeout(task) })).runtime;
-  let document;
-  if (task.inputs.code) {
-    try { document = JSON.parse(task.inputs.code); } catch {
-      if (task.inputs.modeling_mode === 'native_parametric') throw parameterDesignInputError('Provide valid JSON DSL in inputs.code; it must define the new root and its input geometry.', '/inputs/code', 'valid JSON DSL string');
-      fail('INVALID_ARGUMENT', 'Creation requires JSON DSL.');
-    }
-  }
-  const selection = evaluateParameterDesign({ inputs: task.inputs, runtime, capabilities, document });
+  const {selection} = evaluateParameterInput(task.inputs, runtime, capabilities);
   const preflight = task.private?.parameter_design_preflight;
   if (preflight?.status === 'validating') {
     await assertPreflightProof(gateway, task, preflight);
@@ -34,14 +49,9 @@ export async function prepareParameterCreation(gateway, task) {
   if (selection.requires_choice) {
     return { handled: true, task: await gateway.taskStore.transition(task.task_id, 'awaiting_input', {
       reason: 'modeling_mode_required_before_generation', patch: {
-        result: { kind: 'parameter_design_selection', host: selection.host, geometry_created: false,
-          native_generated: false, choices: ['native_parametric', 'static_geometry'],
-          native_design_example: {procedure_type:'copy_along',target_id:'new_array',parameters:{distribution:'count',count:3},
-            editable_parameters:['count'],invariants:['Keep the source and path controls unchanged.'],
-            affected_scope:{target_id:'new_array',instance_policy:'single'},input_groups:['new_path_group']},
-          supported_procedures:['copy_along','follow_me','solid_tools'], control_contract:parameterDesignControlContract() },
-        next_action: { action: 'submit_task_input', required: ['modeling_mode'],
-          choices: ['native_parametric', 'static_geometry'], native_requires: ['parameter_design'] }
+        result: parameterSelectionResult(selection),
+        next_action: { action: 'submit_task_input', required: ['modeling_mode'], choices: selection.choices,
+          ...(selection.supported_procedures.length ? { native_requires: ['parameter_design','code'] } : {reason: selection.reason}) }
       }
     }) };
   }
@@ -75,7 +85,41 @@ async function persist(gateway, task, record) {
   return gateway.taskStore.update(task.task_id, { private: { ...task.private, parameter_creation: copy(record) } });
 }
 
-async function parentResult(gateway, task, record, child, { native = null, error = null } = {}) {
+// Attachment is always save_model:false. A path, an older delivery or a
+// successful procedure readback cannot establish a save of this revision.
+export function parameterDeliveryCard(record, native, completion, evidence, guard = native?.output_edit_guard) {
+  const design = record.design;
+  const card = {
+    completion, evidence_level: evidence,
+    design_intent: { verification: 'declared_only', invariants: design.invariants },
+    persistence: { state: native ? 'memory_only' : 'save_unverified', saved_by_task: false,
+      action: 'After checking the result, use SketchUp File > Save As to save a separate SKP.' }
+  };
+  if (guard) card.output_protection = {status: guard.status,
+    guidance: guard.regeneration_allowed === true ? 'Edited output blocks Agent regeneration.'
+      : 'Output protected. Read-only inspection and native editing remain available. Do not regenerate.'};
+  if (!native) return card;
+  const editing = {
+    follow_me: {
+      edit_location: 'Edit the component source path or profiles. Exit to regenerate.',
+      linked_changes: 'Sweep updates on all instances sharing the definition.',
+      fixed: 'For length, keep the anchored end, profiles and placement fixed.'
+    },
+    copy_along: {
+      edit_location: 'Select component > Entity Info > Copy Along (count, distance or gap).',
+      linked_changes: 'Copies redistribute for all instances sharing the definition.',
+      fixed: 'Distribution preserves the source and guide.'
+    },
+    solid_tools: {
+      edit_location: 'Open Solid Tools controls on the component or edit its input operands.',
+      linked_changes: 'The Boolean result updates for instances sharing the definition.',
+      fixed: 'Changing Boolean options preserves input operands.'
+    }
+  }[design.procedure_type];
+  return {...card, root_path:record.binding.root_path, target_id:design.target_id, editable_controls:design.editable_parameters, ...editing};
+}
+
+async function parentResult(gateway, task, record, child, { native = null, error = null, guard } = {}) {
   const done = Boolean(native);
   const childUnknown = child?.last_error?.details?.outcome_unknown === true || child?.last_error?.details?.queue_request?.observed_response === false || (['executing','verifying'].includes(child?.state) && !child?.result?.mutation_receipt) || child?.private?.creation?.round?.phase === 'executing';
   const inputUnknown = !record.input_revision && childUnknown;
@@ -85,11 +129,16 @@ async function parentResult(gateway, task, record, child, { native = null, error
   const committed = isReview && (child.state === 'completed' || Boolean(child.private?.mutation_finalization?.receipt_id));
   const nativeUnknown = !done && isReview && (committed || childUnknown);
   const unknown = inputUnknown || nativeUnknown;
-  const created = record.geometry_created === true || Boolean(record.input_revision) ? true : inputUnknown ? null : false;
+  // A response projection failure can occur after the input child has
+  // persisted its snapshot, before the parent has copied its revision.
+  const inputSnapshot = child?.task_id === record.creation_task_id && child?.private?.creation?.round?.snapshot;
+  const created = record.geometry_created === true || record.input_revision || inputSnapshot ? true : inputUnknown ? null : false;
   const qualityPending = created && child?.task_id === record.creation_task_id && child.state !== 'completed';
   const stage = done ? 'native_completed' : nativeUnknown ? 'native_outcome_unknown' : inputUnknown ? 'inputs_outcome_unknown'
     : qualityPending ? 'inputs_created_quality_pending' : created ? 'inputs_created_native_pending' : 'inputs_pending';
   const nativeStatus = done ? 'verified' : committed ? 'committed_unverified' : nativeUnknown ? 'outcome_unknown' : 'not_written';
+  const evidence = done ? 'native_readback' : committed ? 'attachment_receipt' : created ? 'input_geometry_only' : 'design_only';
+  const delivery = parameterDeliveryCard(record, native, nativeStatus, evidence, guard);
   let next = null;
   if (unknown) {
     next = { action: 'resume_agent_task', tool: 'resume_agent_task', arguments: { task_id: task.task_id },
@@ -112,13 +161,13 @@ async function parentResult(gateway, task, record, child, { native = null, error
       last_error: error || child?.last_error || null,
       result: { kind: 'parameter_creation_result', stage, native_status: nativeStatus, host: record.host, modeling_mode: 'native_parametric',
         geometry_created: created, outcome_unknown: unknown, native_generated: done ? true : nativeUnknown ? null : false, creation_task_id: record.creation_task_id,
-        review_task_id: record.review_task_id, parameter_design: record.design,
+        review_task_id: record.review_task_id, parameter_design: record.design, delivery_card: delivery, evidence_level: evidence,
         affected_scope: record.binding ? { root_path: record.binding.root_path, instance_policy: 'single' } : null,
         ...(native ? { actual_controls: native.parameters || {}, native_procedure: native, native_editing: {
           control_kind: record.design.procedure_type === 'follow_me' ? 'control_geometry' : 'native_parameters',
           editable_controls: record.design.procedure_type === 'follow_me' ? ['path','profiles'] : Object.keys(native.parameters || {}),
-          edit_location: record.design.procedure_type === 'follow_me' ? 'Open the procedural component and edit its path or profile control geometry.' : record.design.procedure_type === 'copy_along' ? 'Select the component; use Copy Along in SketchUp Entity Info (By Count, distance or gap).' : 'Select the component; edit the native Solid Tools procedure controls.' },
-          model_revision: child.result.model_revision_after, evidence_level: 'native_readback' } : { evidence_level: committed ? 'attachment_receipt' : created ? 'input_geometry_only' : 'design_only' }),
+          edit_location: delivery.edit_location },
+          model_revision: child.result.model_revision_after } : {}),
         ...(child?.result?.approval_challenge ? { approval_challenge: child.result.approval_challenge } : {}),
         ...(error || child?.last_error ? { blocker: error || child.last_error } : {}) },
       next_action: next
@@ -195,6 +244,10 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
   const root = observed.recursive_index.find(row => row.entity_path === record.binding.root_path);
   const native = root?.native_procedure ?? observed.entities.find(row => String(row.persistent_id) === String(root?.persistent_id))?.native_procedure;
   const attach = record.binding.operations.at(-1);
+  if (native?.output_edit_guard?.regeneration_allowed === false) {
+    return parentResult(gateway, task, record, review, { guard:native.output_edit_guard,
+      error:normalizeAgentError(new AgentContractError('OPERATION_NOT_ALLOWED', 'Output protected. Keep the current result. Read-only inspection and native editing remain available.')) });
+  }
   if (!nativeProcedureMatchesReviewedParameters(native, attach)) fail('MODEL_REVISION_MISMATCH', 'Native attachment has no matching observed procedure and parameters.');
   return parentResult(gateway, task, record, review, { native });
 }
@@ -222,7 +275,7 @@ export async function prepareParameterCreationEdit(gateway, task) {
     || record.review_task_id && record.review_task_id !== task.task_id
     || (record.operation_id || null) !== (task.inputs.parameter_creation_operation_id || null)) fail('PLAN_HASH_MISMATCH', 'Missing or mismatched parameter creation source.');
   const capabilities = (await gateway.bridge.get_capabilities({runtime:'queue', timeoutMs:timeout(parent)})).runtime;
-  const selected = evaluateParameterDesign({inputs:parent.inputs, runtime:'queue', capabilities});
+  const {selection:selected} = evaluateParameterInput(parent.inputs, 'queue', capabilities);
   if (sha256Canonical(selected.design) !== sha256Canonical(record.design)) fail('PLAN_HASH_MISMATCH', 'The native parameter design changed.');
   const creation = await gateway.taskStore.getTask(record.creation_task_id, { includePrivate: true });
   const committed = creation.private?.creation;
@@ -324,7 +377,16 @@ async function hasNoParameterDispatch(gateway, task) {
 }
 
 export async function recoverParameterDesignPreflight(gateway, task, error) {
-  if (!isParameterDesignInputError(error) || !await hasNoParameterDispatch(gateway, task)) return null;
+  if (!isParameterDesignInputError(error)) return null;
+  if (task.intent === 'preflight_model' && task.state === 'understanding') {
+    // This read-only check owns no creation journal or correction authority.
+    return gateway.taskStore.transition(task.task_id,'awaiting_input',{reason:'native_preflight_invalid',patch:{
+      last_error:normalizeAgentError(error),next_action:{action:'correct_input',tool:'submit_agent_task_input',task_id:task.task_id},
+      result:{kind:'parameter_design_preflight_error',dispatch_state:'not_dispatched',geometry_created:false,native_generated:false,
+        field_errors:copy(error.details.field_errors),control_contract:error.controlContract}
+    }});
+  }
+  if (!await hasNoParameterDispatch(gateway, task)) return null;
   const previous = task.private?.parameter_design_preflight;
   if (previous) {
     if (!['rejected','validating'].includes(previous.status)) return null;
@@ -344,7 +406,7 @@ export async function recoverParameterDesignPreflight(gateway, task, error) {
     result:{kind:'parameter_design_preflight_error',geometry_created:false,native_generated:false,dispatch_state:'not_dispatched',
       field_errors:fieldErrors,correction:{token:proof.correction_token,revision,operation_id:proof.operation_id,
         allowed_fields:CORRECTION_FIELDS,requires_new_idempotency_key:true},
-      control_contract:parameterDesignControlContract(task.inputs.parameter_design?.procedure_type)}};
+      control_contract:error.controlContract}};
   return task.state === 'awaiting_input' ? gateway.taskStore.update(task.task_id,patch)
     : gateway.taskStore.transition(task.task_id,'awaiting_input',{reason:'parameter_preflight_input_correction_available',patch});
 }

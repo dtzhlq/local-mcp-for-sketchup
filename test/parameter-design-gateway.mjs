@@ -23,6 +23,8 @@ let sequence=0;
 const next = label => `parameter-${label}-${++sequence}`;
 const refused = async action => { try { const result=await action(); assert.ok(result.error,'Expected an explicit rejection'); return result.error.code; } catch(error) { if(error.code==='ERR_ASSERTION') throw error; return error.code; } };
 try {
+  await verifyParameterRoutes();
+  await verifyParameterEnvelopes();
   await verifyParameterCorrections();
   const fixture = await makeFixture('native');
   const {bridge,queue}=fixture;
@@ -330,8 +332,218 @@ try {
   assert.equal(unsafe.queue.builds,0);
   const direct=await bridge.start_agent_task({intent:'create_model',instruction:'General creation remains additive only.',idempotency_key:next('direct'),inputs:{runtime:'mock',modeling_mode:'static_geometry',code:JSON.stringify({version:1,units:'mm',operations:[{op:'native_procedure_attach',target_id:'old',instance_policy:'single',procedure_type:'copy_along',parameters:{distribution:'count',count:3}}]})}});
   assert.equal(direct.error.code,'OPERATION_NOT_ALLOWED');
+  console.log('Parameter routes: zero-write host/input selection, version refusal, 2048/4096 projections, HTTP/MCP task references, QA handoff, committed readback recovery and unsaved delivery cards passed.');
   console.log('Parameter design Gateway: token-bound preflight correction, accepted-checkpoint recovery, pre-generation choice, native create/review/count edit, immutable source/scope, approval and revision refusal, replay-safe recovery, legacy/unknown/Mock and unsafe native rejection passed (offline transport fixture; no native host proof).');
 } finally { await fs.rm(root,{recursive:true,force:true}); }
+
+async function verifyParameterRoutes() {
+  const tiny = await makeFixture('minimum-budget');
+  tiny.bridge.agentGateway.trustedResponsePolicy = {max_context_chars:{guided:2048}};
+  for (const inputs of [{code},{code,modeling_mode:'native_parametric',parameter_design:{...design,parameters:{distribution:'gap',gap:-1}}}]) {
+    const row = await tiny.bridge.start_agent_task({intent:'create_model',instruction:'Keep field guidance within the minimum envelope.',
+      idempotency_key:next('tiny'),inputs:{...inputs,runtime:'queue',session_contract:(await tiny.bridge.create_queue_handshake()).session_contract}});
+    assert.ok(JSON.stringify(row).length <= 2048);
+    if (inputs.modeling_mode) {
+      assert.equal(row.result.full_result_artifact,row.presentation.full_result_artifact);
+      assert.match(row.result.field_errors[0].message,/non-negative/);
+      assert.ok(row.result.correction.token);
+    } else assert.equal(row.result.control_contract.copy_along.parameter_rules.gap.units,'mm');
+  }
+  assert.equal(tiny.queue.builds,0);
+  const {bridge, queue} = await makeFixture('routing');
+  const start = async (intent, inputs) => bridge.start_agent_task({intent, instruction:'Inspect creation choices before any geometry.',
+    idempotency_key:next('route'), inputs:{runtime:'queue', ...inputs, ...(intent === 'create_model'
+      ? {session_contract:(await bridge.create_queue_handshake()).session_contract} : {})}});
+  const native = {code, modeling_mode:'native_parametric', parameter_design:design};
+  const capabilities = queue.getCapabilities;
+  const state = queue.getSessionState;
+  const override = (settings, plugin = {}) => {
+    queue.getCapabilities = async () => {
+      const current = await capabilities();
+      Object.assign(current.native_procedures, settings);
+      Object.assign(current.plugin, plugin);
+      return current;
+    };
+  };
+  for (const [settings, expected] of [
+    [{}, ['copy_along','follow_me','solid_tools']],
+    [{output_edit_guard:null}, []],
+    [{supported_types:['follow_me','vendor.other']}, ['follow_me']],
+    [{instance_policies:['all']}, []],
+    [{supported_types:[]}, []]
+  ]) {
+    override(settings);
+    const connect = await start('discover',{topic:'connect'});
+    const catalog = await start('discover',{topic:'native_procedures'});
+    const pre = await start('preflight_model',{code});
+    const choice = await start('create_model',{code});
+    assert.equal(choice.task_state,'awaiting_input');
+    assert.equal(pre.result.execution_started,false);
+    for (const result of [connect.result.parameter_creation,catalog.result.parameter_creation,pre.result,choice.result]) {
+      assert.deepEqual(result.supported_procedures,expected);
+      assert.deepEqual(result.choices,expected.length ? ['native_parametric','static_geometry'] : ['static_geometry']);
+      if (!expected.length) assert.ok(result.reason);
+    }
+    assert.deepEqual(Object.keys(choice.result.control_contract),expected);
+    if (!expected.includes('copy_along')) {
+      assert.ok(!choice.result.native_design_example);
+      const denied = await start('create_model',native);
+      assert.equal(denied.ok,false);
+      if (expected.length) {
+        assert.deepEqual(denied.result.field_errors[0].choices,expected);
+        assert.deepEqual(Object.keys(denied.result.control_contract),expected);
+      } else assert.equal(denied.error.code,'OPERATION_NOT_ALLOWED');
+    }
+    assert.equal(queue.builds,0);
+  }
+  override({}, {sketchup_version:'26.2.242'});
+  const old = await start('preflight_model',{code});
+  assert.equal(old.result.host.classification,'legacy');
+  assert.deepEqual(old.result.choices,['static_geometry']);
+  assert.equal((await start('create_model',native)).error.code,'OPERATION_NOT_ALLOWED');
+  override({});
+  for (const field of ['task','scene_plan','source_image_model','refinement_code']) {
+    const special = {[field]:field === 'refinement_code' ? code : {}};
+    const implicit = await start('create_model', special);
+    assert.notEqual(implicit.result?.kind,'parameter_design_selection');
+    for (const intent of ['create_model','preflight_model']) {
+      const denied = await start(intent,{...native,...special});
+      assert.equal(denied.error.code,'INVALID_ARGUMENT');
+      assert.ok(denied.error.message.includes(field),denied.error.message);
+    }
+  }
+  const multi = JSON.parse(code);
+  multi.operations.push({...multi.operations.at(-1),id:'second'});
+  const rewrite = await start('create_model',{code:JSON.stringify(multi)});
+  assert.equal(rewrite.result.native_availability,'rewrite_required');
+  assert.deepEqual(rewrite.result.choices,['static_geometry']);
+  const invalid = await start('preflight_model',{...native,parameter_design:{...design,parameters:{distribution:'gap',gap:-1}}});
+  assert.equal(invalid.result.dispatch_state,'not_dispatched');
+  assert.equal(invalid.result.control_contract.copy_along.parameter_rules.gap.minimum,0);
+  assert.ok(!invalid.result.correction,'read-only preflight cannot issue a creation correction token');
+  const valid = await start('preflight_model',{...native,parameter_design:{...design,parameters:{distribution:'gap',gap:0}}});
+  assert.equal(valid.result.design_validated,true);
+  for (const [parameters, message] of [[{distribution:'gap',gap:-1},/non-negative/],
+    [{distribution:'distance',distance:0},/positive/],[{distribution:'count',count:10001},/2 to 10000/]]) {
+    const rejected = await start('create_model',{...native,parameter_design:{...design,parameters}});
+    assert.match(rejected.result.field_errors[0].message,message);
+    assert.ok(rejected.result.full_result_artifact);
+    assert.equal(rejected.result.control_contract.copy_along.parameter_rules.gap.units,'mm');
+  }
+  for (const parameter_design of [undefined,{...design,procedure_type:'unavailable'}]) {
+    const missing = await start('create_model',{...native,parameter_design});
+    assert.ok(missing.result.correction.token);
+    assert.equal(missing.result.control_contract.copy_along.parameter_rules.gap.minimum,0);
+    assert.ok(JSON.stringify(missing).length <= 4096);
+  }
+  for (const failure of ['plugin','session','hash']) {
+    override({}, {version:failure === 'plugin' ? '0.5.0' : '0.5.1'});
+    queue.getSessionState = async () => ({...await state(),...(failure === 'hash' ? {model_revision_source_sha256:'0'.repeat(64)}
+      : failure === 'session' ? {plugin_version:'0.5.0'} : {})});
+    const blocked = await start('discover',{topic:'connect'});
+    assert.equal(blocked.ok,false);
+    assert.equal(blocked.error.code,failure === 'hash' ? 'HANDSHAKE_CAPABILITIES_MISMATCH' : 'HANDSHAKE_PLUGIN_VERSION_MISMATCH');
+    assert.equal(blocked.result.gateway_creation_allowed,false);
+    assert.equal(blocked.result.version_guidance.options.length,2);
+    assert.ok(!blocked.result.connection_task_id);
+    assert.ok(!(await bridge.taskStore.getTask(blocked.task_id,{includePrivate:true})).private?.connection);
+  }
+  assert.equal(queue.builds,0);
+}
+
+async function wireCalls(bridge) {
+  const {Readable} = await import('node:stream');
+  const {createHttpServer} = await import('../src/http-server.mjs');
+  const {McpProtocol,MODERN_VERSION} = await import('../src/mcp-protocol.mjs');
+  const http = createHttpServer({bridge,stateDir:root});
+  const stdio = new McpProtocol(bridge);
+  return async (name, args) => {
+    const rpc = await stdio.handle({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,
+      _meta:{'io.modelcontextprotocol/protocolVersion':MODERN_VERSION,'io.modelcontextprotocol/clientCapabilities':{}}}});
+    const serial = JSON.parse(rpc.result?.content?.[0]?.text || 'null');
+    assert.ok(serial?.kind,JSON.stringify(rpc.error || serial));
+    assert.deepEqual(serial,rpc.result.structuredContent);
+    let body;
+    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(args))]), {method:'POST',url:'/tools/'+name,
+      headers:{authorization:'Bearer '+http.almaConfig.sessionSecret,'content-type':'application/json'}});
+    await http.almaRequestHandler(request,{writeHead(){},end(value){body=JSON.parse(value);}});
+    return {serial,body};
+  };
+}
+
+async function verifyParameterEnvelopes() {
+  const {bridge,queue} = await makeFixture('transport');
+  const call = await wireCalls(bridge);
+  const start = (intent,inputs) => call('start_agent_task',{intent,instruction:'Inspect the public creation envelope.',
+    idempotency_key:next('wire'),inputs:{runtime:'queue',...inputs}});
+  const connection = await start('discover',{topic:'connect'});
+  const connection_task_id = connection.serial.result.connection_task_id;
+  assert.equal(connection.body.result.connection_task_id,connection_task_id);
+  const choice = await start('create_model',{connection_task_id,code});
+  const native = {connection_task_id,code,modeling_mode:'native_parametric',parameter_design:design};
+  const bad = await start('create_model',{...native,parameter_design:{...design,parameters:{distribution:'gap',gap:-1}}});
+  for (const cases of [choice,bad]) for (const row of Object.values(cases)) {
+    const contract = row.result.control_contract.copy_along;
+    assert.ok(row.presentation.projected);
+    assert.equal(contract.parameter_rules.count.maximum,10000);
+    assert.equal(contract.parameter_rules.distance.units,'mm');
+    assert.deepEqual(contract.parameter_rules.gap,{minimum:0,units:'mm'});
+    assert.ok(!Object.hasOwn(contract,'invariants_boundary'));
+    assert.ok(row.result.full_result_artifact);
+    assert.equal(row.result.full_result_artifact,row.presentation.full_result_artifact);
+  }
+  assert.equal(queue.builds,0);
+  const parent = await start('create_model',native);
+  const task_id = parent.serial.task_id;
+  const refused = await call('submit_agent_task_input',{task_id,idempotency_key:next('wire-refuse'),input:{connection_task_id}});
+  for (const row of Object.values(refused)) {
+    assert.equal(row.error.code,'APPROVAL_REQUIRED');
+    assert.equal(row.next_action.parent_task_id,task_id);
+    assert.equal(row.next_action.submit_task_id,task_id);
+    assert.equal(row.next_action.review_task_id,parent.serial.result.review_task_id);
+  }
+  assert.ok(!refused.body.next_action.approval_url);
+  const review = await bridge.taskStore.getTask(parent.serial.result.review_task_id,{includePrivate:true});
+  assert.equal(review.inputs.save_model,false);
+  await bridge.approvalAuthority.recordTrustedDecision(review.result.approval_challenge,
+    {decision:'approved',user_id:'offline-test-user',channel:'local-approval-host.v1',confirmed:true});
+  const commit = await bridge.submit_agent_task_input({task_id:review.task_id,idempotency_key:next('wire-commit'),
+    input:{session_contract:(await bridge.create_queue_handshake()).session_contract}});
+  assert.equal(commit.task_state,'completed');
+  const adopt = queue.adoptOpenModel;
+  queue.adoptOpenModel = async () => ({...await adopt(),recursive_truncated:true});
+  const pending = await call('resume_agent_task',{task_id});
+  for (const row of Object.values(pending)) {
+    assert.equal(row.result.native_status,'committed_unverified');
+    assert.equal(row.result.native_generated,null);
+    assert.deepEqual(row.next_action.arguments,{task_id});
+  }
+  queue.adoptOpenModel = async () => {
+    const result = await adopt();
+    result.recursive_index[0].native_procedure.output_edit_guard = {status:'changed',regeneration_allowed:false};
+    return result;
+  };
+  const protectedOutput = await bridge.resume_agent_task({task_id});
+  assert.equal(protectedOutput.result.native_status,'committed_unverified');
+  assert.match(protectedOutput.result.delivery_card.output_protection.guidance,/Read-only.*native editing/);
+  queue.adoptOpenModel = adopt;
+  const verified = await call('resume_agent_task',{task_id});
+  for (const row of Object.values(verified)) {
+    const card = row.result.delivery_card;
+    assert.equal(card.completion,'verified');
+    assert.equal(card.evidence_level,'native_readback');
+    assert.equal(card.root_path,'pid:101');
+    assert.match(card.edit_location,/Entity Info/);
+    assert.match(card.linked_changes,/sharing/);
+    assert.ok(card.fixed);
+    assert.equal(card.design_intent.verification,'declared_only');
+    assert.equal(card.persistence.state,'memory_only');
+    assert.equal(card.persistence.saved_by_task,false);
+    assert.match(card.persistence.action,/Save As/);
+  }
+  assert.equal(queue.creationBuilds,1);
+  assert.equal(queue.nativeBuilds,1);
+}
 
 async function verifyParameterCorrections() {
   const f=await makeFixture('preflight-correction');

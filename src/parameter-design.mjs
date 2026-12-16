@@ -1,6 +1,6 @@
 import { AgentContractError, sha256Canonical } from './agent-contract.mjs';
 import { prepareTaskOwnedCreationDsl } from './agent-dsl-policy.mjs';
-import { assertNativeProcedureRuntime, validateNativeProcedureOperation } from './native-procedures.mjs';
+import { assertNativeProcedureRuntime, supportedNativeAttachments, validateNativeProcedureOperation } from './native-procedures.mjs';
 
 export const PARAMETER_DESIGN_VERSION = 'parameter-design.v1';
 const MODES = ['native_parametric', 'static_geometry'];
@@ -32,26 +32,72 @@ export function parameterDesignHost(runtime, capabilities = {}) {
     version, native_available: api, output_protection_available: api && capabilities.native_procedures?.output_edit_guard === 'native-output-baseline.v1' };
 }
 
+// Describe generic, single-root creation separately from the host's full
+// procedure catalog. Common tasks, scenes and images own their own workflows.
+export function parameterCreationCapability({ inputs = {}, runtime, capabilities = {}, document } = {}) {
+  const host = parameterDesignHost(runtime, capabilities);
+  const operations = Array.isArray(document?.operations) ? document.operations : [];
+  const entry = ['task','scene_plan','source_image_model','refinement_code'].find(key => inputs[key] != null)
+    || (operations.some(op => op?.op === 'native_timber_bay') ? 'native_timber_bay' : 'code');
+  const roots = operations.filter(op => !['component_definition','material'].includes(op?.op));
+  const types = supportedNativeAttachments(runtime, capabilities);
+  const scope = capabilities.creation_scope;
+  const unavailable = (reason, status = 'unsupported') => ({
+    host, entry, status, reason, choices:entry === 'code' ? ['static_geometry'] : [], supported_procedures:[]
+  });
+  if (entry !== 'code') return unavailable(`Use the existing ${entry} workflow. Generic native creation requires separate one-root JSON DSL.`, 'rewrite_required');
+  if (!host.native_available) return unavailable('Native creation requires SketchUp 2027+ with the Procedures API.');
+  if (!host.output_protection_available) return unavailable('The plugin lacks native output protection. Use a matching plugin or explicitly choose ordinary geometry.');
+  if (scope?.version !== 'creation-scope.v1' || scope.atomic_absence_validation !== true) return unavailable('Missing atomic protection for newly created inputs.');
+  if (!types.length) return unavailable('No supported built-in single-root attachment is available on this host.');
+  if (document != null && (roots.length !== 1 || roots[0]?.op !== 'component_instance')) {
+    return unavailable('Rewrite the input as one new component_instance root or choose ordinary geometry.', 'rewrite_required');
+  }
+  return {host,entry,status:'available',reason:null,choices:[...MODES],supported_procedures:types};
+}
+
+export function parameterSelectionResult(selection) {
+  const {host, entry, status, reason, choices, supported_procedures} = selection;
+  return { kind: 'parameter_design_selection', host, entry, native_availability:status, reason, choices, supported_procedures,
+    geometry_created: false, native_generated: false,
+    ...(supported_procedures.includes('copy_along') ? {native_design_example: {
+      procedure_type:'copy_along',target_id:'new_array',parameters:{distribution:'count',count:3},
+      editable_parameters:['count'],invariants:['Keep the source and path controls unchanged.'],
+      affected_scope:{target_id:'new_array',instance_policy:'single'},input_groups:['new_path_group']}} : {}),
+    control_contract: parameterDesignControlContract(supported_procedures) };
+}
+
 // This is a bounded design contract, not an expression/rule interpreter. Text
 // invariants describe intent; the fixed scope/input protections below are enforced.
 export function evaluateParameterDesign({ inputs = {}, runtime, capabilities = {}, document } = {}) {
-  const host = parameterDesignHost(runtime, capabilities);
+  const route = parameterCreationCapability({inputs, runtime, capabilities, document});
+  const {host, entry, supported_procedures} = route;
   const mode = inputs.modeling_mode;
-  if (mode !== undefined && !MODES.includes(mode)) invalid('Choose native_parametric for a native editable result, or static_geometry for ordinary geometry.', '/inputs/modeling_mode', 'native_parametric or static_geometry', MODES);
-  if (inputs.parameter_design !== undefined && mode !== 'native_parametric') invalid('A parameter_design requires modeling_mode=native_parametric. Choose static_geometry without a parameter_design for ordinary geometry.', '/inputs/modeling_mode', 'native_parametric', MODES);
+  if (mode !== undefined && !MODES.includes(mode)) invalid(route.reason || 'Choose a supported modeling mode.', '/inputs/modeling_mode', 'supported modeling mode', route.choices);
+  if (entry === 'refinement_code' && host.native_available && !mode && inputs.code) {
+    throw new AgentContractError('INVALID_ARGUMENT', 'Submit refinement_code to the existing creation task. Do not combine it with initial code.');
+  }
+  if (inputs.parameter_design !== undefined && mode !== 'native_parametric') {
+    invalid(route.reason || 'A parameter_design requires modeling_mode=native_parametric. Choose static_geometry without a parameter_design for ordinary geometry.',
+      '/inputs/modeling_mode', route.reason ? 'remove parameter_design or rewrite the input' : 'native_parametric', route.choices);
+  }
   if (!mode) {
-    // The existing timber-bay DSL already expresses an explicit native choice.
-    // Its original runtime/family checks still apply; this is not generic attach.
-    if (document?.operations?.some(op => op.op === 'native_timber_bay')) return { host, mode: 'native_timber_bay', requires_choice: false, design: null };
-    return { host, mode: host.classification === 'legacy' ? 'legacy' : 'unspecified', requires_choice: host.native_available, design: null };
+    if (entry !== 'code') return { host, mode: entry, requires_choice: false, design: null };
+    // Older/non-API hosts retain the original static workflow. On an API host,
+    // even a static-only decision requires a choice before a write.
+    if (host.native_available) return { ...route, mode: 'unspecified', requires_choice: true, design: null };
+    return { host, mode: host.classification === 'legacy' ? 'legacy' : 'unspecified', requires_choice: false, design: null };
   }
   if (mode === 'static_geometry') return { host, mode, requires_choice: false, design: null };
-  if (!host.native_available) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'Native editable creation requires a confirmed SketchUp 2027+ host with native Procedures; no geometry was generated.', { details: { host, required_feature: 'native_procedures', geometry_generated: false } });
-  if (!host.output_protection_available) throw new AgentContractError('OPERATION_NOT_ALLOWED', 'The connected plugin lacks native output edit protection. Use the matching 0.5.1 plugin in a separate test host or explicitly choose ordinary geometry.', { details: { host, required_feature: 'native-output-baseline.v1', geometry_generated: false } });
-  if (inputs.task || inputs.scene_plan || inputs.source_image_model || inputs.refinement_code) throw new AgentContractError('INVALID_ARGUMENT', 'This first native slice accepts one new component input through code; existing common tasks and models retain their own reviewed routes.');
+  if (entry !== 'code') throw new AgentContractError('INVALID_ARGUMENT', route.reason);
+  if (route.status === 'unsupported') throw new AgentContractError('OPERATION_NOT_ALLOWED', route.reason, { details: {
+    host, required_feature: host.native_available && !host.output_protection_available ? 'native-output-baseline.v1' : 'native_procedures', geometry_generated: false } });
   const source = inputs.parameter_design;
   if (!object(source) || Object.keys(source).some(k => !['procedure_type','target_id','parameters','editable_parameters','invariants','affected_scope','input_groups'].includes(k))) invalid('Provide parameter_design with procedure_type, target_id, parameters, editable_parameters, invariants, affected_scope and optional input_groups.', '/inputs/parameter_design', 'complete parameter_design object');
-  if (!Object.hasOwn(FIELDS, source.procedure_type)) invalid('Choose one supported built-in procedure.', '/inputs/parameter_design/procedure_type', 'supported built-in procedure', Object.keys(FIELDS));
+  // Validate additive policy below before reporting a root-shape error. A
+  // forbidden operation must never be treated as a correctable layout mistake.
+  const allowedTypes = route.status === 'rewrite_required' ? supportedNativeAttachments(runtime, capabilities) : supported_procedures;
+  if (!allowedTypes.includes(source.procedure_type)) invalid('Choose a built-in procedure supported by this host.', '/inputs/parameter_design/procedure_type', 'supported built-in procedure', allowedTypes);
   if (typeof source.target_id !== 'string' || !/^[-A-Za-z0-9_]{1,96}$/.test(source.target_id)) invalid('target_id must identify the one new root component in code, using 1 to 96 letters, numbers, underscores or hyphens.', '/inputs/parameter_design/target_id', 'stable new root logical ID');
   const scope = source.affected_scope;
   if (object(scope) && scope.instance_policy !== 'single') invalid('This creation route affects only one new root. Set affected_scope.instance_policy to single; all-instances edits belong to the existing reviewed-edit route after creation.', '/inputs/parameter_design/affected_scope/instance_policy', 'single', ['single']);
@@ -120,6 +166,7 @@ export function parameterDesignControlContract(type) {
       edit_location: 'Change native Boolean options in the procedure controls; edit operand shapes in the input components.',
       input_geometry: 'One new component root with the Boolean operands; only declared new operand groups may be unwrapped.' }
   };
-  const selected = Object.hasOwn(contracts,type) ? {[type]:contracts[type]} : contracts;
+  const selected = Array.isArray(type) ? Object.fromEntries(type.filter(key => Object.hasOwn(contracts,key)).map(key => [key,contracts[key]]))
+    : Object.hasOwn(contracts,type) ? {[type]:contracts[type]} : contracts;
   return structuredClone(selected);
 }

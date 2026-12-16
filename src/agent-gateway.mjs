@@ -1,4 +1,6 @@
-import { prepareParameterCreation, continueParameterCreation, validateParameterCreationSubmission, prepareParameterCreationEdit, assertParameterCreationExecution, parameterCreationError, recoverParameterDesignPreflight, submitParameterDesignCorrection, resumeParameterDesignPreflight } from './parameter-design-gateway.mjs';
+import { PRODUCT_VERSION } from './version.mjs';
+import { parameterCreationCapability, parameterSelectionResult } from './parameter-design.mjs';
+import { evaluateParameterInput, prepareParameterCreation, continueParameterCreation, validateParameterCreationSubmission, prepareParameterCreationEdit, assertParameterCreationExecution, parameterCreationError, recoverParameterDesignPreflight, submitParameterDesignCorrection, resumeParameterDesignPreflight } from './parameter-design-gateway.mjs';
 import {genericProposalForObservedRoot} from './traditional-timber/native-generic-edit.mjs';
 import {nativeYfSupported,attachYfSourceToCreation,yfDianCreationExample} from './traditional-timber/native-yf-dian.mjs';
 import {nativeGenericSupported,attachGenericSourceToCreation} from './traditional-timber/native-generic.mjs';
@@ -341,7 +343,7 @@ export class AgentGateway {
       task = await withTaskTiming(task.task_id, 'start', () => this.runIntent(task));
       return createResultEnvelope({
         task: await this.taskStore.getTask(task.task_id),
-        ...((task.inputs?.parameter_edit || task.private?.parameter_creation || task.intent==='program_model') ? { ok: !task.last_error && task.state!=='failed', error: task.last_error || null } : {}),
+        ...((task.inputs?.parameter_edit || task.private?.parameter_creation || task.intent==='program_model' || task.result?.version_guidance) ? { ok: !task.last_error && task.state!=='failed', error: task.last_error || null } : {}),
         data: responseData(task)
       });
     } catch (error) {
@@ -664,7 +666,7 @@ export class AgentGateway {
         });
       }
       const publicTask = await this.taskStore.getTask(task_id);
-      const envelope = createResultEnvelope({ task: publicTask, ...(task.private?.parameter_creation ? {ok:!task.last_error, error:task.last_error || null} : {}), data: responseData(task) });
+      const envelope = createResultEnvelope({ task: publicTask, ...(task.private?.parameter_creation || task.result?.version_guidance ? {ok:!task.last_error, error:task.last_error || null} : {}), data: responseData(task) });
       await this.taskStore.completeTaskOperation(claim, task_id, { response: envelope });
       return envelope;
     } catch (error) {
@@ -911,6 +913,7 @@ export class AgentGateway {
       const runtime = inputs.runtime || 'queue';
       assertRuntimePolicy(runtime, this.bridge.executionPolicy, task.intent);
       const {runtime: host} = await this.bridge.get_capabilities({runtime, timeoutMs: boundedQueueTimeoutMs(inputs.timeout_ms, 30_000)});
+      result.parameter_creation = parameterCreationCapability({runtime, capabilities:host});
       result.native_procedures = host.native_procedures || {api_available: false, supported_types: [], registered_families: []};
       if (runtime === 'queue' && nativeYfSupported(host, {kind:'traditional_timber'})) result.yf_dian_creation = yfDianCreationExample();
       if (runtime === 'queue') result.timber_selection_preview = {
@@ -934,12 +937,24 @@ export class AgentGateway {
       if (inputs.runtime === 'queue') result.queue = await this.bridge.queue_diagnostics({ includeFiles: false, timeoutMs });
       const capabilities = await this.bridge.get_capabilities({ runtime: inputs.runtime, timeoutMs });
       result.runtime = capabilities.runtime;
+      result.parameter_creation = parameterCreationCapability({runtime:inputs.runtime, capabilities:capabilities.runtime});
+      const pluginVersion = capabilities.runtime.plugin?.version;
+      if (inputs.runtime === 'queue' && pluginVersion && pluginVersion !== PRODUCT_VERSION) {
+        return this.connectionMismatch(task, pluginVersion);
+      }
       const inspected = inputs.runtime === 'queue' ? await this.bridge.get_model_info({runtime: inputs.runtime, timeoutMs})
         : await this.bridge.inspect_model({ runtime: inputs.runtime, includeSnapshot: false, timeoutMs });
       const currentModel = inputs.runtime === 'queue' ? Object.fromEntries(['kind', 'runtime', 'units', 'source_path', 'model_modified', 'totals', 'bounding_box', 'counts', 'warning_summary'].filter(key => Object.hasOwn(inspected, key)).map(key => [key, inspected[key]])) : inspected;
       result.current_model = markUntrustedData(currentModel, 'sketchup_model_entities');
       if (inputs.runtime === 'queue') {
-        const session_contract = (await this.bridge.create_queue_handshake({ timeoutMs, expires_in_ms: Math.min(300000, Math.max(120000, timeoutMs)) })).session_contract;
+        let session_contract;
+        try {
+          ({session_contract} = await this.bridge.create_queue_handshake({ timeoutMs, expires_in_ms: Math.min(300000, Math.max(120000, timeoutMs)) }));
+        } catch (error) {
+          if (!['HANDSHAKE_CAPABILITIES_MISMATCH','HANDSHAKE_PLUGIN_VERSION_MISMATCH'].includes(error.code)) throw error;
+          return this.connectionMismatch(task, pluginVersion, error);
+        }
+        if (session_contract.plugin_version !== PRODUCT_VERSION) return this.connectionMismatch(task, session_contract.plugin_version);
         task = await this.taskStore.update(task.task_id, { private: { ...task.private, connection: { session_contract } } });
         // Signed payloads cannot pass through no-files projection: removing a
         // model source path would invalidate the signature. Keep the original
@@ -952,6 +967,19 @@ export class AgentGateway {
     }
     result.next_steps = topic === 'start' ? [discoverCall({ topic: 'tasks' }), discoverCall({ topic: 'connect', runtime: 'queue' })] : [];
     return this.taskStore.transition(task.task_id, 'completed', { reason: 'model_accessibility_discovered', patch: { result, next_action: topic === 'start' ? { action: 'discover_tasks', ...discoverCall({ topic: 'tasks' }) } : null } });
+  }
+
+  async connectionMismatch(task, pluginVersion, error) {
+    const mismatch = error || new AgentContractError('HANDSHAKE_PLUGIN_VERSION_MISMATCH', 'The SketchUp plugin and MCP service versions differ.');
+    const guidance = { server_version: PRODUCT_VERSION, plugin_version: pluginVersion || null,
+      mismatch_field: mismatch.details?.field || 'plugin_version',
+      options: ['Install the plugin matching this service.', 'Switch to the service matching the installed plugin.'],
+      then: 'Restart SketchUp and the service, then discover connect again.' };
+    return this.taskStore.transition(task.task_id, 'awaiting_input', {reason:'connection_version_mismatch', patch:{
+      last_error: normalizeAgentError(mismatch), next_action: {action:'align_plugin_and_service',reason:guidance.then},
+      result: {kind:'model_accessibility_discovery',topic:'connect',gateway_creation_allowed:false,
+        evidence_level:'live_read_only',version_guidance:guidance}
+    }});
   }
 
   async materializeConnectionInput(input, fallbackRuntime) {
@@ -996,6 +1024,18 @@ export class AgentGateway {
   }
 
   async preflightModeling(task) {
+    const inputs = task.inputs;
+    if (!inputs.timber_upgrade && (inputs.modeling_mode === 'native_parametric' || inputs.parameter_design !== undefined
+      || (!inputs.task && !inputs.scene_plan && (inputs.code || inputs.refinement_code || inputs.source_image_model)))) {
+      const runtime = inputs.runtime || 'mock';
+      assertRuntimePolicy(runtime, this.bridge.executionPolicy, task.intent);
+      const {runtime: capabilities} = await this.bridge.get_capabilities({runtime,timeoutMs:boundedQueueTimeoutMs(inputs.timeout_ms,30_000)});
+      const {selection:selected, document} = evaluateParameterInput(inputs, runtime, capabilities);
+      const capability = selected.requires_choice ? selected : parameterCreationCapability({inputs,runtime,capabilities,document});
+      const result = {...parameterSelectionResult(capability), mode:selected.mode, execution_started:false,
+        design_validated:Boolean(selected.design), evidence_level:'preflight_only'};
+      return this.taskStore.transition(task.task_id,'completed',{reason:'parameter_creation_preflight',patch:{result,next_action:null}});
+    }
     if(task.inputs.timber_upgrade) {
       if(Object.keys(task.inputs).some(k=>!['timber_upgrade','runtime','timeout_ms'].includes(k)))throw new AgentContractError('INVALID_ARGUMENT','Timber upgrade preview accepts only its source binding and queue runtime.');
       if (Object.hasOwn(task.inputs.timber_upgrade,'selection')) {

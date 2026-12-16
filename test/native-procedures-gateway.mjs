@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PRODUCT_VERSION } from '../src/version.mjs';
 import { SketchUpBridge } from '../src/bridge.mjs';
 import { MockRuntime } from '../src/mock-runtime.mjs';
 import { getRuntimeCapabilities } from '../src/capabilities.mjs';
@@ -169,6 +170,13 @@ try {
   assert.deepEqual(review.operations.map(op => op.native_procedure.parameters_before.count), [17, 18]);
   assert.ok(review.operations.every(op => op.native_procedure.instance_policy === 'single' && op.native_procedure.procedure_type === 'copy_along' && op.native_procedure.length_units === 'mm'));
   await approveFixture(planned.task_id);
+  const mismatch = await bridge.start_agent_task({intent:'discover',instruction:'Report an old plugin before issuing a connection.',inputs:{topic:'connect',runtime:'queue'}});
+  assert.equal(mismatch.error.code,'HANDSHAKE_PLUGIN_VERSION_MISMATCH');
+  assert.equal(mismatch.result.version_guidance.plugin_version,'0.4.2');
+  assert.equal(mismatch.result.version_guidance.server_version,PRODUCT_VERSION);
+  assert.ok(!mismatch.result.connection_task_id);
+  assert.equal(queue.builds,3);
+  queue.pluginVersion = PRODUCT_VERSION;
   const connection = await bridge.start_agent_task({ intent: 'discover', instruction: 'Connect to the offline queue fixture.', inputs: { topic: 'connect', runtime: 'queue' } });
   assert.equal(connection.task_state, 'completed', JSON.stringify(connection.error));
   assert.ok(!JSON.stringify(connection).includes('session_contract'), 'the default no-files connection response must not expose a signed contract');
@@ -214,7 +222,7 @@ function NativeQueueFixture(baseline) {
     model_identity: identity, model_revision: revision(), model_revision_complete: true, model_revision_total_seen: 1, model_revision_indexed: 1,
     model_revision_strategy: getRuntimeCapabilities('queue').model_revision.strategy,
     model_revision_unique_entity_limit: getRuntimeCapabilities('queue').model_revision.unique_entity_limit,
-    model_modified: this.revision > 0, plugin_version: '0.4.2', queue_state: 'idle'
+    model_modified: this.revision > 0, plugin_version: this.pluginVersion || '0.4.2', queue_state: 'idle'
   });
   this.createFreshHandshakeProbe = () => this.getSessionState();
   this.withExclusiveAccess = async callback => callback();
