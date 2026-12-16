@@ -480,6 +480,9 @@ module AlmaSketchupMCP
     native_procedure_record_output_baseline!(definition, type) unless detaching
     procedure_summary = native_procedure_snapshot(definition)
     raise 'native_procedure readback summary is unavailable' unless detaching || (procedure_summary && procedure_summary['complete'])
+    if !detaching && NATIVE_PROCEDURE_TYPES.key?(type) && procedure_summary.dig('output_edit_guard', 'regeneration_allowed') != true
+      raise 'native_procedure could not verify the new output baseline'
+    end
     results << {
       'operation' => name, 'instance_policy' => operation['instance_policy'],
       'persistent_id_before' => original_pid, 'persistent_id_after' => entity_persistent_id(target),

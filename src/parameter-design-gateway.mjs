@@ -79,20 +79,38 @@ async function parentResult(gateway, task, record, child, { native = null, error
   const done = Boolean(native);
   const childUnknown = child?.last_error?.details?.outcome_unknown === true || child?.last_error?.details?.queue_request?.observed_response === false || (['executing','verifying'].includes(child?.state) && !child?.result?.mutation_receipt) || child?.private?.creation?.round?.phase === 'executing';
   const inputUnknown = !record.input_revision && childUnknown;
-  const nativeUnknown = Boolean(record.input_revision) && child?.task_id === record.review_task_id && childUnknown;
+  const isReview = child?.task_id === record.review_task_id && Boolean(record.review_task_id);
+  // A committed child is durable evidence of a write, even when the separate
+  // read-only inventory on the parent is truncated, stale or interrupted.
+  const committed = isReview && (child.state === 'completed' || Boolean(child.private?.mutation_finalization?.receipt_id));
+  const nativeUnknown = !done && isReview && (committed || childUnknown);
   const unknown = inputUnknown || nativeUnknown;
   const created = record.geometry_created === true || Boolean(record.input_revision) ? true : inputUnknown ? null : false;
-  const stage = done ? 'native_completed' : nativeUnknown ? 'native_outcome_unknown' : inputUnknown ? 'inputs_outcome_unknown' : created ? (child?.task_id === record.creation_task_id && child.state !== 'completed' ? 'inputs_created_quality_pending' : 'inputs_created_native_pending') : 'inputs_pending';
-  const next = done ? null : {
-    action: 'continue_parameter_creation',
-    ...(child?.next_action || {}), task_id: task.task_id, parent_task_id: task.task_id,
-    ...(record.review_task_id ? { review_task_id: record.review_task_id } : { creation_task_id: record.creation_task_id }),
-    submit_task_id: task.task_id, required: ['fresh connection_task_id or session_contract', 'stable submit idempotency_key']
-  };
+  const qualityPending = created && child?.task_id === record.creation_task_id && child.state !== 'completed';
+  const stage = done ? 'native_completed' : nativeUnknown ? 'native_outcome_unknown' : inputUnknown ? 'inputs_outcome_unknown'
+    : qualityPending ? 'inputs_created_quality_pending' : created ? 'inputs_created_native_pending' : 'inputs_pending';
+  const nativeStatus = done ? 'verified' : committed ? 'committed_unverified' : nativeUnknown ? 'outcome_unknown' : 'not_written';
+  let next = null;
+  if (unknown) {
+    next = { action: 'resume_agent_task', tool: 'resume_agent_task', arguments: { task_id: task.task_id },
+      reason: committed ? 'Attachment committed. Check the original document read-only. Do not repeat creation or attachment.'
+        : 'Check the existing task receipt only. Do not replay an uncertain write.' };
+  } else if (qualityPending && child.state === 'awaiting_input') {
+    next = { action: 'reverify_parameter_inputs', tool: 'submit_agent_task_input', task_id: child.task_id,
+      parent_task_id: task.task_id, required: ['new idempotency_key', 'input.reverify=true'],
+      reason: 'Recheck the input child without rebuilding. If QA still fails, review it manually. Resume the parent only after QA passes at the original revision.' };
+  } else if (!done) {
+    next = {
+      action: 'continue_parameter_creation',
+      ...(child?.next_action || {}), task_id: task.task_id, parent_task_id: task.task_id,
+      ...(record.review_task_id ? { review_task_id: record.review_task_id } : { creation_task_id: record.creation_task_id }),
+      submit_task_id: task.task_id, required: ['fresh connection_task_id or session_contract', 'stable submit idempotency_key']
+    };
+  }
   return gateway.taskStore.transition(task.task_id, done ? 'completed' : 'awaiting_input', {
     reason: done ? 'native_parameter_creation_verified' : 'parameter_creation_child_pending', patch: {
       last_error: error || child?.last_error || null,
-      result: { kind: 'parameter_creation_result', stage, host: record.host, modeling_mode: 'native_parametric',
+      result: { kind: 'parameter_creation_result', stage, native_status: nativeStatus, host: record.host, modeling_mode: 'native_parametric',
         geometry_created: created, outcome_unknown: unknown, native_generated: done ? true : nativeUnknown ? null : false, creation_task_id: record.creation_task_id,
         review_task_id: record.review_task_id, parameter_design: record.design,
         affected_scope: record.binding ? { root_path: record.binding.root_path, instance_policy: 'single' } : null,
@@ -100,7 +118,7 @@ async function parentResult(gateway, task, record, child, { native = null, error
           control_kind: record.design.procedure_type === 'follow_me' ? 'control_geometry' : 'native_parameters',
           editable_controls: record.design.procedure_type === 'follow_me' ? ['path','profiles'] : Object.keys(native.parameters || {}),
           edit_location: record.design.procedure_type === 'follow_me' ? 'Open the procedural component and edit its path or profile control geometry.' : record.design.procedure_type === 'copy_along' ? 'Select the component; use Copy Along in SketchUp Entity Info (By Count, distance or gap).' : 'Select the component; edit the native Solid Tools procedure controls.' },
-          model_revision: child.result.model_revision_after, evidence_level: 'native_readback' } : { evidence_level: created ? 'input_geometry_only' : 'design_only' }),
+          model_revision: child.result.model_revision_after, evidence_level: 'native_readback' } : { evidence_level: committed ? 'attachment_receipt' : created ? 'input_geometry_only' : 'design_only' }),
         ...(child?.result?.approval_challenge ? { approval_challenge: child.result.approval_challenge } : {}),
         ...(error || child?.last_error ? { blocker: error || child.last_error } : {}) },
       next_action: next
@@ -112,6 +130,8 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
   let record = copy(task.private.parameter_creation);
   if (record.source_hash !== sourceHash(task.inputs)) fail('PLAN_HASH_MISMATCH', 'The frozen parameter creation source changed.');
   if (task.state === 'completed') return task;
+  // Never turn a fresh connection into permission to resend an uncertain write.
+  const reconcileOnly = task.result?.outcome_unknown === true;
   if (task.state === 'awaiting_input') task = await gateway.taskStore.transition(task.task_id, 'understanding', { reason: 'continue_parameter_creation' });
   if (task.state !== 'understanding') fail('TASK_STATE_CONFLICT', 'Parameter creation cannot continue from this state.');
   if (!record.creation_task_id) {
@@ -129,7 +149,7 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
       await gateway.resume({ task_id: creation.task_id });
       creation = await gateway.taskStore.getTask(record.creation_task_id, { includePrivate: true });
     }
-    if (creation.state === 'awaiting_input' && input.session_contract) {
+    if (!reconcileOnly && creation.state === 'awaiting_input' && input.session_contract) {
       await gateway.submit({ task_id: creation.task_id,
         idempotency_key: record.operation_id ? `${task.task_id}:${record.operation_id}:input-connection:${sha256Canonical(input.session_contract)}` : `${task.task_id}:parameter-input-connection:${sha256Canonical(input.session_contract)}`,
         input: { session_contract: input.session_contract } });
@@ -138,11 +158,12 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
     if (!creation.private?.creation?.round?.snapshot) return parentResult(gateway, task, record, creation);
   }
   if (!record.input_revision) {
-    record.input_revision = creation.private.creation.round.snapshot.model_revision;
-    if (!record.input_revision || creation.private.creation.round.snapshot.model_revision_complete !== true) {
+    const snapshot = creation.private.creation.round.snapshot;
+    if (!snapshot.model_revision || snapshot.model_revision_complete !== true) {
       record.geometry_created = true; task = await persist(gateway, task, record);
       fail('MODEL_REVISION_INCOMPLETE', 'Input creation did not return a complete native revision; attachment is blocked.');
     }
+    record.input_revision = snapshot.model_revision;
     record.geometry_created = true; task = await persist(gateway, task, record);
   }
   if (creation.state !== 'completed') return parentResult(gateway, task, record, creation);
@@ -159,7 +180,7 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
     return parentResult(gateway, task, record, child);
   }
   let review = await gateway.taskStore.getTask(record.review_task_id, { includePrivate: true });
-  if (submit && ['awaiting_input', 'awaiting_review', 'approved'].includes(review.state)) {
+  if (!reconcileOnly && submit && !review.private?.mutation_finalization && ['awaiting_input', 'awaiting_review', 'approved'].includes(review.state)) {
     if (!idempotencyKey) fail('INVALID_ARGUMENT', 'Native review execution requires a stable submit idempotency key.');
     await gateway.submit({ task_id: review.task_id, idempotency_key: `${task.task_id}:review:${idempotencyKey}`,
       input: { ...(input.session_contract ? { session_contract: input.session_contract } : {}), ...(input.note ? { note: input.note } : {}) } });
@@ -181,7 +202,9 @@ export async function continueParameterCreation(gateway, task, { input = {}, sub
 async function readOriginalDocument(gateway, task, binding, expectedRevision) {
   const observed = await gateway.bridge.adopt_open_model({ runtime: 'queue', read_only: true, recursive: true, recursive_limit: 5000, timeoutMs: timeout(task) });
   if (!observed.model_revision_complete || observed.recursive_truncated !== false || !Array.isArray(observed.recursive_index)) {
-    fail('MODEL_REVISION_INCOMPLETE', 'Native creation needs a complete occurrence inventory.');
+    fail('MODEL_REVISION_INCOMPLETE', observed.recursive_truncated === true
+      ? 'Occurrence inventory truncated at the 5000 record limit. Check the original model read-only. Do not rebuild.'
+      : 'Native creation needs a complete occurrence inventory and model revision.');
   }
   if (observed.document_id !== binding.document_id || observed.session_id !== binding.session_id) {
     fail('MODEL_IDENTITY_MISMATCH', 'Continue in the original input-creation document session.');

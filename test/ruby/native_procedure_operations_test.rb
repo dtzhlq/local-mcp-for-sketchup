@@ -15,6 +15,9 @@ Minitest.after_run { FileUtils.remove_entry(NATIVE_PROCEDURE_TEST_STATE_DIR) }
 # These fakes exercise the bridge's ownership and transaction contract. They do
 # not claim that SketchUp's native geometric algorithms have been tested.
 module Geom
+  class Transformation
+    def self.translation(_offset); nil; end unless respond_to?(:translation)
+  end
   Point3d = Struct.new(:x, :y, :z) unless const_defined?(:Point3d)
 end
 ProcedureDictionary = Struct.new(:name, :values) do
@@ -215,6 +218,64 @@ class NativeProcedureOperationsTest < Minitest::Test
     apply(op('native_procedure_update', 'single', { 'distribution' => 'distance', 'distance' => 508 }))
     assert_equal 20.0, @definition.parameters['distance']
   end
+  def control_copy
+    Sketchup.stub(:version, '27.0.1') do
+      AlmaSketchupMCP.desktop_apply(@model, { 'op' => 'entities_copy', 'source_refs' => ['source'],
+        'destination' => { 'scope' => 'control', 'ref' => 'A' } }).fetch('result')
+    end
+  end
+
+  def prepare_control_copy
+    apply(op('native_procedure_attach', 'single', {}).merge('procedure_type' => 'follow_me'))
+    source = ProcedureEdge.new(903)
+    source.set_attribute('AlmaSketchupMCP', 'id', 'source')
+    parent = @model
+    source.define_singleton_method(:parent) { parent }
+    @model.entities << source
+    @definition.control_entities.define_singleton_method(:add_copy) do |_sources, transform:|
+      copy = ProcedureEdge.new(904)
+      self << copy
+      [copy]
+    end
+  end
+
+  def test_desktop_control_copy_checks_output_before_copy_and_keeps_read_access
+    prepare_control_copy
+    before = @definition.control_entities.dup
+    @definition.entities.first.vertices.last.position.x = 7
+    assert_match(/preservation.*changed/, assert_raises(RuntimeError) { control_copy }.message)
+    @definition.delete_attribute('AlmaSketchupMCP', AlmaSketchupMCP::NATIVE_PROCEDURE_OUTPUT_BASELINE)
+    assert_match(/baseline_missing/, assert_raises(RuntimeError) { control_copy }.message)
+    @definition.delete_attribute('AlmaSketchupMCP', AlmaSketchupMCP::NATIVE_PROCEDURE_MARKER)
+    assert_match(/managed built-in/, assert_raises(RuntimeError) { control_copy }.message)
+    assert_equal before, AlmaSketchupMCP.desktop_collection(@model, { 'scope' => 'control', 'ref' => 'A' })
+    assert_empty @definition.runs
+  end
+
+  def test_desktop_control_copy_refreshes_verified_baseline_and_protects_next_manual_edit
+    prepare_control_copy
+    @definition.define_singleton_method(:run_procedures) do |mode|
+      runs << mode
+      self.entities = [ProcedureEdge.new(984, 7)]
+    end
+    receipt = control_copy
+    assert_equal ['904'], receipt['copied_persistent_ids']
+    assert_equal 'unchanged', receipt.dig('output_edit_guard', 'status')
+    assert_equal [:force], @definition.runs
+    apply(op('native_procedure_recompute'))
+    @definition.entities.first.vertices.last.position.x = 8
+    assert_match(/preservation.*changed/, assert_raises(RuntimeError) { control_copy }.message)
+    assert_equal [:force, :force], @definition.runs
+  end
+
+  def test_failed_baseline_write_cannot_report_success
+    apply
+    @definition.stub(:set_attribute, nil) do
+      @definition.on_set = ->(definition) { definition.entities = [ProcedureEdge.new(800, 5)] }
+      assert_match(/new output baseline/, assert_raises(RuntimeError) { apply(op('native_procedure_update')) }.message)
+    end
+  end
+
   def test_output_baseline_is_saved_and_read_only_inspection_never_accepts_changed_geometry
     apply
     key = AlmaSketchupMCP::NATIVE_PROCEDURE_OUTPUT_BASELINE

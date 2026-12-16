@@ -1433,7 +1433,7 @@ function compactParameterCreation(source, fullResultHandle, minimal = false) {
   const design=source.parameter_design;
   const native=source.native_procedure;
   const controls=native?.control_summary;
-  return {kind:source.kind, stage:source.stage, host:minimal?{classification:source.host?.classification,version:source.host?.version,native_available:source.host?.native_available}:source.host, modeling_mode:source.modeling_mode,
+  return {kind:source.kind, stage:source.stage, native_status:source.native_status, host:minimal?{classification:source.host?.classification,version:source.host?.version,native_available:source.host?.native_available}:source.host, modeling_mode:source.modeling_mode,
     geometry_created:source.geometry_created, outcome_unknown:source.outcome_unknown, native_generated:source.native_generated,
     choices:source.choices, ...(minimal?{}:{native_design_example:source.native_design_example}), supported_procedures:source.supported_procedures,
     ...(source.control_contract?{control_contract:compactParameterControlContract(source.control_contract,minimal)}:{}), ...(minimal?{}:{creation_task_id:source.creation_task_id}), review_task_id:source.review_task_id,

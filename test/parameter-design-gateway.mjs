@@ -145,7 +145,26 @@ try {
   assert.equal(childDone.task_state,'completed',JSON.stringify(childDone.error));
   assert.equal((await recovered.bridge.taskStore.getTask(recoveryParent.task_id)).state,'awaiting_input');
   const writesBeforeResume=recovered.queue.builds;
+  const adopt = recovered.queue.adoptOpenModel;
+  for (const failure of ['truncated', 'interrupted']) {
+    recovered.queue.adoptOpenModel = async () => {
+      if (failure === 'interrupted') throw new Error('Offline readback interruption');
+      return {...await adopt(), recursive_truncated:true, recursive_total_seen:5001};
+    };
+    const pending = await recovered.bridge.resume_agent_task({task_id:recoveryParent.task_id});
+    assert.equal(pending.task_state,'awaiting_input');
+    assert.equal(pending.result.native_status,'committed_unverified');
+    assert.equal(pending.result.native_generated,null);
+    assert.equal(pending.result.outcome_unknown,true);
+    assert.equal(pending.result.evidence_level,'attachment_receipt');
+    assert.equal(pending.next_action.tool,'resume_agent_task');
+    assert.match(pending.next_action.reason,/read-only/);
+    if (failure === 'truncated') assert.match(pending.error.message,/5000/);
+    assert.equal(recovered.queue.builds,writesBeforeResume);
+  }
+  recovered.queue.adoptOpenModel = adopt;
   const resumed=await recovered.bridge.resume_agent_task({task_id:recoveryParent.task_id});
+  assert.equal(resumed.result.native_status,'verified');
   assert.equal(resumed.task_state,'completed',JSON.stringify(resumed.error));
   assert.equal(recovered.queue.builds,writesBeforeResume,'parent resumes the committed child, never reattaches');
   const fabricated=await recovered.bridge.start_agent_task({intent:'reviewed_existing_model_edit',instruction:'Reject a fabricated native source.',idempotency_key:next('fake-source'),
@@ -198,6 +217,28 @@ try {
   assert.equal(unwrapped.task_state,'completed',JSON.stringify(unwrapped.error));
   assert.equal(unwrapping.queue.nativeBuilds,1);
   assert.equal(unwrapping.queue.explodedControls.size,1);
+
+  // A real QA failure must point at read-only child reverification, never
+  // a connection-only loop on the frozen parent or an automatic refinement.
+  const qa = await makeFixture('quality-pending');
+  const pending = await qa.bridge.start_agent_task({intent:'create_model',instruction:'Verify required detail before attachment.',idempotency_key:next('qa'),
+    inputs:{runtime:'queue',code,modeling_mode:'native_parametric',parameter_design:design,
+      detail_spec:{version:1,required_parts:[{id:'array',min_faces:100}]},
+      session_contract:(await qa.bridge.create_queue_handshake()).session_contract}});
+  assert.equal(pending.result?.stage,'inputs_created_quality_pending',JSON.stringify(pending.error));
+  assert.equal(pending.result.native_status,'not_written');
+  assert.equal(pending.next_action.tool,'submit_agent_task_input');
+  assert.equal(pending.next_action.task_id,pending.result.creation_task_id);
+  assert.ok(pending.next_action.required.includes('input.reverify=true'));
+  const rechecked = await qa.bridge.submit_agent_task_input({task_id:pending.next_action.task_id,
+    idempotency_key:next('recheck'),input:{reverify:true}});
+  assert.equal(rechecked.task_state,'awaiting_input',JSON.stringify(rechecked.error));
+  assert.equal(rechecked.result.quality_accepted,false);
+  const stillPending = await qa.bridge.resume_agent_task({task_id:pending.task_id});
+  assert.equal(stillPending.result.stage,'inputs_created_quality_pending');
+  assert.equal(stillPending.result.review_task_id,null);
+  assert.equal(qa.queue.builds,1);
+  assert.equal(qa.queue.nativeBuilds,0);
 
   // A lost transport reply is never interpreted as no write or retried blindly.
   for(const phase of ['inputs','native']) {
