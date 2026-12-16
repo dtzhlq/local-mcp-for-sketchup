@@ -1,6 +1,8 @@
 # Native SketchUp 2027 procedures
 
-The current development service and Ruby extension negotiate `0.5.0-desktop.1`. Procedure operations use `native-procedures.v1`. The November 30 native measurements below were taken during development, before the final capability-version increment.
+The current 0.5.1 development service and Ruby extension negotiate `0.5.1-desktop.1`. Procedure operations use `native-procedures.v1`. The November 30 native measurements below were taken during development, before the final capability-version increment.
+
+For new models, use the [parameter-first Agent workflow](PARAMETER_FIRST_0.5.1.md) to declare editable controls and a single new target before creating input geometry. The historical host measurements below retain their original versions.
 
 ## Public interface
 

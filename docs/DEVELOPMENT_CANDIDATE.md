@@ -1,4 +1,6 @@
-# 0.3.0 development candidate
+# Historical 0.3.0 development candidate
+
+For the current 0.5.1 source workflow, see [parameter-first modeling](PARAMETER_FIRST_0.5.1.md). The commands and package evidence below describe the historical 0.3.0 CAD candidate.
 
 This branch combines the 48-tool modeling uplift and CAD surface work. It is a source development candidate, not the signed 0.2.0 release. Native evidence applies to Apple Silicon Mac and SketchUp 2026. The code does not require Python or a cloud CAD service.
 

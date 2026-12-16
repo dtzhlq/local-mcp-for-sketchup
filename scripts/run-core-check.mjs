@@ -45,6 +45,8 @@ const steps = [
   ['External procedure family registration and parameter schema', ['test/ruby/native_procedure_registry_test.rb']],
   ['Native procedure operations and manual-input revision', ['test/ruby/native_procedure_operations_test.rb']],
   ['Native procedure reviewed Gateway', ['test/native-procedures-gateway.mjs']],
+  ['Parameter-first host routing and design validation', ['test/parameter-design.mjs']],
+  ['Parameter-first reviewed creation Gateway', ['test/parameter-design-gateway.mjs']],
   ['Native procedure local approval rendering', ['test/native-procedure-approval-host.mjs']],
   ['YF hall native source and exact member overlays', ['test/native-yf-dian.mjs']],
   ['YF single member edits, shared definition scope and roof array retention', ['test/ruby/yf_member_edit_test.rb']],

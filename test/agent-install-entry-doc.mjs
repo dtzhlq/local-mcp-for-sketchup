@@ -13,15 +13,22 @@ assert.ok(entry.includes('draft=false') && entry.includes('prerelease=false'));
 assert.ok(entry.includes('releases?per_page=30'));
 assert.ok(entry.includes('windows-install.v1.json'));
 // The published example follows the stable release independently of later source development.
-const publishedExampleVersion = '0.5.0';
+const publishedExampleVersion = '0.5.1';
+const historicalWindowsPreview = 'v0.5.0-windows-preview.1';
 assert.ok(entry.includes(`**v${publishedExampleVersion}**`));
 assert.ok(entry.includes(`releases/download/v${publishedExampleVersion}/agent-install.v1.json`));
 if (PRODUCT_VERSION === publishedExampleVersion) {
   assert.ok(!entry.includes(`**${PRODUCT_VERSION} local candidate**`));
+} else {
+  assert.ok(entry.includes(`**${PRODUCT_VERSION} development**`));
+  assert.ok(!entry.includes(`releases/download/v${PRODUCT_VERSION}/`));
 }
 assert.ok(entry.includes(`${TOOL_NAMES.length} tools`));
 for (const document of [entry, readme, install]) {
-  assert.ok(document.includes(`v${publishedExampleVersion}-windows-preview.1`));
+  assert.ok(document.includes(historicalWindowsPreview));
+  assert.ok(document.includes('Never pair it with 0.5.1.'));
+  assert.ok(document.includes(`releases/download/v${publishedExampleVersion}/`));
+  assert.ok(!document.includes(`v${publishedExampleVersion}-windows-preview.1`));
   assert.doesNotMatch(document, /v0\.2\.0-windows-preview\.1/);
 }
 const allowlist = await read('release/public-source-allowlist.txt');

@@ -166,6 +166,13 @@ module AlmaSketchupMCP
       if writing
         desktop_check_editable_path!(path)
         raise 'Cannot edit shared procedural controls. Make the chosen occurrence unique first.' if definition.instances.size > 1
+        # Check before add_copy, which can itself invalidate generated geometry.
+        # Unknown procedures and registered families have no built-in baseline.
+        native_procedure_assert_target!(target, 'entities_copy')
+        type = native_procedure_type(definition)
+        raise 'Control copy requires a managed built-in procedure with output protection' unless NATIVE_PROCEDURE_TYPES.key?(type)
+        native_procedure_assert_preserved_output!(definition, type)
+        yield "pid:#{path.map { |item| entity_persistent_id(item) }.join('.')}"
       end
       return definition.control_entities
     end
@@ -177,7 +184,8 @@ module AlmaSketchupMCP
     sources = desktop_list(op.fetch('source_refs'), 'source_refs', 1024).map { |ref| desktop_entity_path(model, ref).last }
     raise 'Specify one or more distinct sources' if sources.empty? || sources.uniq.size != sources.size
     raise 'Copy sources must share a parent' unless sources.map(&:parent).uniq.one?
-    target = desktop_collection(model, op.fetch('destination'), writing: true)
+    control_path = nil
+    target = desktop_collection(model, op.fetch('destination'), writing: true) { |path| control_path = path }
     raise 'Use either translate_mm or matrix' if op.key?('translate_mm') && op.key?('matrix')
     transform = if op.key?('matrix')
                   Geom::Transformation.new(transform_matrix(op, 'entities_copy'))
@@ -193,10 +201,16 @@ module AlmaSketchupMCP
       e.delete_attribute('AlmaSketchupMCP', 'adopted_id')
       e.set_attribute('AlmaSketchupMCP', 'id', "copied-#{e.persistent_id}")
     end
-    if op.fetch('destination')['scope'] == 'control'
-      desktop_entity_path(model, op.fetch('destination').fetch('ref')).last.definition.run_procedures
+    result = { 'copied_persistent_ids' => copies.map { |e| e.persistent_id.to_s } }
+    if control_path
+      # Use the same bounds, guard, readback and baseline refresh as an explicit
+      # recompute, in this transaction. Keep the receipt on the copy operation.
+      receipts = []
+      apply_native_procedure(model, { 'op' => 'native_procedure_recompute',
+        'entity_path' => control_path, 'instance_policy' => 'single' }, results: receipts)
+      result['output_edit_guard'] = receipts.fetch(0).fetch('native_procedure').fetch('output_edit_guard')
     end
-    { 'copied_persistent_ids' => copies.map { |e| e.persistent_id.to_s } }
+    result
   end
 
   def desktop_apply(model, op)

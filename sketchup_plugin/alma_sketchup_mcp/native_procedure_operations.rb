@@ -30,6 +30,8 @@ module AlmaSketchupMCP
   NATIVE_PROCEDURE_OPERATIONS = %w[native_procedure_attach native_procedure_update native_procedure_recompute native_procedure_edit_controls native_procedure_detach].freeze
   NATIVE_PROCEDURE_MARKER = 'native_procedure_type'.freeze
   NATIVE_PROCEDURE_MAX_COPY_OUTPUTS = 10_000
+  NATIVE_PROCEDURE_OUTPUT_GUARD = 'native-output-baseline.v1'.freeze
+  NATIVE_PROCEDURE_OUTPUT_BASELINE = 'native_procedure_output_digest'.freeze
 
   def native_procedure_capabilities
     available = Sketchup.version.to_i >= 27 && defined?(Sketchup::ComponentDefinition) &&
@@ -41,6 +43,7 @@ module AlmaSketchupMCP
       'length_units' => 'mm', 'instance_policies' => %w[single all],
       'detach_available' => !!available && Sketchup::ComponentDefinition.method_defined?(:make_non_procedural),
       'update_requires_bridge_type_marker' => true, 'output_geometry_editing' => false,
+      'output_edit_guard' => available ? NATIVE_PROCEDURE_OUTPUT_GUARD : nil,
       'max_copy_outputs' => NATIVE_PROCEDURE_MAX_COPY_OUTPUTS, 'zero_gap_supported' => true,
       'timber_member_upgrade' => available ? 'timber-member-upgrade.v1' : nil,
       'timber_root_upgrade' => available ? 'timber-root-upgrade.v1' : nil,
@@ -243,6 +246,40 @@ module AlmaSketchupMCP
     result['digest']
   end
 
+  # Built-in procedures cannot merge edits made directly to their generated
+  # output. Only a successful bridge generation establishes the saved baseline;
+  # inspection never blesses changed geometry. Native-panel regeneration may
+  # also change this fingerprint: without proof of its origin, the Agent refuses
+  # a subsequent regeneration and leaves the native result intact. Registered
+  # families retain their own generation and manual-control reconciliation.
+  def native_procedure_output_guard(definition, type = native_procedure_type(definition))
+    return nil unless NATIVE_PROCEDURE_TYPES.key?(type)
+    baseline = definition.get_attribute('AlmaSketchupMCP', NATIVE_PROCEDURE_OUTPUT_BASELINE)
+    status = if !baseline.is_a?(String) || !baseline.match?(/\Asha256:[0-9a-f]{64}\z/)
+               'baseline_missing'
+             elsif native_procedure_entities_digest(definition.entities, native_output: true) == baseline
+               'unchanged'
+             else
+               'changed'
+             end
+    { 'version' => NATIVE_PROCEDURE_OUTPUT_GUARD, 'status' => status,
+      'regeneration_allowed' => status == 'unchanged' }
+  rescue StandardError
+    { 'version' => NATIVE_PROCEDURE_OUTPUT_GUARD, 'status' => 'unavailable', 'regeneration_allowed' => false }
+  end
+
+  def native_procedure_assert_preserved_output!(definition, type)
+    guard = native_procedure_output_guard(definition, type)
+    return if guard.nil? || guard['regeneration_allowed']
+    raise "native_procedure output preservation cannot be verified (#{guard['status']}); keep the current geometry or explicitly detach it. Agent regeneration is refused."
+  end
+
+  def native_procedure_record_output_baseline!(definition, type)
+    return unless NATIVE_PROCEDURE_TYPES.key?(type)
+    digest = native_procedure_entities_digest(definition.entities, native_output: true)
+    definition.set_attribute('AlmaSketchupMCP', NATIVE_PROCEDURE_OUTPUT_BASELINE, digest)
+  end
+
   # Bound the number of generated component copies before invoking native code.
   # Count every edge as a segment and every copied source separately, even when
   # the native implementation can merge segments or deduplicate shared corners.
@@ -372,6 +409,9 @@ module AlmaSketchupMCP
     native_procedure_validate_parameters(type, effective, complete: true) unless detaching
     copy_estimate = native_procedure_copy_output_estimate(definition, effective, attaching: attaching) if !detaching && type == 'copy_along'
     TimberRootUpgrade.verify!(model, target, operation) if operation.key?('timber_source')
+    # Check before make_unique or any control replacement: refusal must not
+    # split shared definitions or modify even a single selected occurrence.
+    native_procedure_assert_preserved_output!(definition, type) unless attaching || detaching
     original_pid = entity_persistent_id(target)
     affected_before = native_procedure_definition_paths(model, definition, guard: operation['instance_policy'] == 'all')
     if operation['instance_policy'] == 'single'
@@ -409,6 +449,7 @@ module AlmaSketchupMCP
       if definition.respond_to?(:delete_attribute)
         definition.delete_attribute('AlmaSketchupMCP', NATIVE_PROCEDURE_MARKER)
         definition.delete_attribute('AlmaSketchupMCP', 'native_procedure_version')
+        definition.delete_attribute('AlmaSketchupMCP', NATIVE_PROCEDURE_OUTPUT_BASELINE)
       end
     elsif edit_controls
       replace_follow_me_controls(definition, operation.fetch('controls'))
@@ -436,8 +477,12 @@ module AlmaSketchupMCP
     end
     affected_after = native_procedure_definition_paths(model, definition)
     raise 'native_procedure single edit still affects multiple occurrences' if operation['instance_policy'] == 'single' && affected_after.length != 1
+    native_procedure_record_output_baseline!(definition, type) unless detaching
     procedure_summary = native_procedure_snapshot(definition)
     raise 'native_procedure readback summary is unavailable' unless detaching || (procedure_summary && procedure_summary['complete'])
+    if !detaching && NATIVE_PROCEDURE_TYPES.key?(type) && procedure_summary.dig('output_edit_guard', 'regeneration_allowed') != true
+      raise 'native_procedure could not verify the new output baseline'
+    end
     results << {
       'operation' => name, 'instance_policy' => operation['instance_policy'],
       'persistent_id_before' => original_pid, 'persistent_id_after' => entity_persistent_id(target),
@@ -484,14 +529,17 @@ module AlmaSketchupMCP
       end
     end
     typed = type && !parameter_error
+    output_guard = native_procedure_output_guard(definition, type)
+    mutable = !!typed && (output_guard.nil? || output_guard['regeneration_allowed'])
     family_details = {}
+    family_details['output_edit_guard'] = output_guard if output_guard
     if typed && defined?(YfDianProcedures) && type == YfDianProcedures::ROOT && definition.get_attribute(YfDianProcedures::DICT, 'source')
       family_details['yf_bay_edit'] = YfDianProcedures.bay_edit_inventory(definition, nil, native)
     end
     unless include_geometry
       return { 'version' => NATIVE_PROCEDURE_VERSION, 'projection' => 'assembly_parameters',
         'complete' => parameter_error.nil?, 'procedural' => true, 'procedure_type' => type,
-        'type_source' => type ? 'bridge_marker' : 'unavailable', 'mutable' => !!typed,
+        'type_source' => type ? 'bridge_marker' : 'unavailable', 'mutable' => mutable,
         'parameters' => typed ? native_procedure_external_parameters(type, native) : nil,
         'parameters_native' => native, 'parameter_error' => parameter_error,
         'parameter_units' => family && family.fetch('parameters').each_with_object({}) { |(key, spec), units| units[key] = spec['unit'] if spec['unit'] },
@@ -533,7 +581,7 @@ module AlmaSketchupMCP
     end
     {
       'version' => NATIVE_PROCEDURE_VERSION, 'complete' => parameter_error.nil?, 'procedural' => true, 'procedure_type' => type,
-      'type_source' => type ? 'bridge_marker' : 'unavailable', 'mutable' => !!typed,
+      'type_source' => type ? 'bridge_marker' : 'unavailable', 'mutable' => mutable,
       'parameters' => typed ? native_procedure_external_parameters(type, native) : nil,
       'parameters_native' => native, 'parameter_error' => parameter_error,
       'family' => typed ? family : nil,

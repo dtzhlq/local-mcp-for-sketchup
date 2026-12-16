@@ -526,6 +526,18 @@ function normalizeHttpToolResult(result, requestId) {
   }
   const safe = normalizeHttpError(result.error);
   const nextAction = sanitizeHttpNextAction(result.next_action, safe.nextAction);
+  if (result.result?.kind === 'parameter_creation_result' && nextAction) {
+    // Preserve only server task references. Never forward arbitrary arguments,
+    // approval URLs, session contracts or other credentials from errors.
+    const source = result.next_action;
+    const isTaskId = id => typeof id === 'string' && /^task_[0-9a-f-]{36}$/i.test(id);
+    for (const key of ['parent_task_id','creation_task_id','review_task_id','submit_task_id']) {
+      if (isTaskId(source?.[key])) nextAction[key] = source[key];
+    }
+    if (nextAction.tool === 'resume_agent_task' && isTaskId(result.task_id) && source?.arguments?.task_id === result.task_id) {
+      nextAction.arguments = {task_id:result.task_id};
+    }
+  }
   return {
     statusCode: safe.statusCode,
     body: {

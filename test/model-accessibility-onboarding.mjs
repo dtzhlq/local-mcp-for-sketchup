@@ -8,6 +8,7 @@ import { getModelAccessibilityWorkflowGuide, getModelAccessibilityWorkflows } fr
 import { compileTraditionalScenePlan } from '../src/traditional-timber/scene-plan.mjs';
 import { FIRST_USE_GUIDE } from '../src/model-accessibility-guidance.mjs';
 import { TOOL_DOCS } from '../src/docs.mjs';
+import { getWorkflowBundle } from '../src/workflows.mjs';
 
 const names = getModelAccessibilityWorkflowGuide().task_names;
 for (const kind of MODEL_ACCESSIBILITY_TASK_KINDS) {
@@ -22,6 +23,8 @@ assert.equal(getModelAccessibilityWorkflowGuide({ task: '7' }).task_name, 'array
 assert.equal(getModelAccessibilityWorkflowGuide({ task: '15' }).task_name, 'save_reopen_resume');
 assert.match(FIRST_USE_GUIDE.scenes, /scene_plan/);
 assert.match(FIRST_USE_GUIDE.layout, /layout_edit/);
+assert.match(FIRST_USE_GUIDE.native_creation, /native_procedures/);
+assert.match(getWorkflowBundle().workflows.create.native_creation.contract, /Follow Me.*path\/profiles/);
 assert.match(getModelAccessibilityWorkflowGuide({ task: 'save_reopen_resume' }).next_step, /deliver and stop.*explicitly/);
 assert.match(getModelAccessibilityWorkflows({ task: 'save_reopen' }).execution_route.steps[0], /仅用户明确要求/);
 assert.doesNotMatch(TOOL_DOCS, /model-accessibility-support-2026-09-11|model-accessibility-quickstart|15 workflow categories/);
@@ -42,6 +45,13 @@ try {
   const first = await discover({ topic: 'start' });
   assert.match(JSON.stringify(first.data), /traditional_scene/);
   assert.match(JSON.stringify(first.data), /layout_edit/);
+  assert.match(JSON.stringify(first.data), /native_procedures/);
+  const nativeGuide = await bridge.get_docs({topic:'native_procedures',detail:'summary'});
+  assert.match(nativeGuide.content, /parameter_design.*nonempty editable_parameters/s);
+  assert.match(nativeGuide.content, /follow_me.*path and\/or profiles/s);
+  assert.match(nativeGuide.content, /invariants is reviewable intent, not a constraint interpreter/);
+  assert.match(nativeGuide.content, /parameter_correction_token/);
+  assert.match(nativeGuide.content, /instance_policy="all" are outside this creation slice/);
   assert.match(JSON.stringify(first.data), /explicit user request|explicitly requests|explicit user/);
   const workflows = await discover({ topic: 'workflows' });
   for (const kind of MODEL_ACCESSIBILITY_TASK_KINDS) assert.ok(workflows.data.task_names.includes(kind));
@@ -76,6 +86,7 @@ try {
     const response = await narrow.start_agent_task({ intent: 'discover', instruction: 'Read bounded modeling discovery.', inputs });
     assert.equal(response.ok, true);
     assert.ok(JSON.stringify(response).length <= 2048);
+    if (inputs.topic === 'start') assert.match(JSON.stringify(response.data), /native_procedures/);
     if (inputs.topic !== 'start') assert.equal(response.data.next_call.tool, 'read_agent_artifact', 'minimum host context keeps a task-bound route to complete inputs');
   }
   console.log('Onboarding passed: creation/workflow catalog consistency, stable aliases, inline scene/assembly examples, complete parameter projection and bounded public discovery without model writes.');

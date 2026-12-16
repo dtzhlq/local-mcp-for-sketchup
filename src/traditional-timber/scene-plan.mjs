@@ -59,7 +59,7 @@ export function compileTraditionalScenePlan(input) {
 // Public Gateway tasks remain the only model creation/edit entry. This helper
 // merely persists their scene membership and creation order, never replays a
 // root to edit a completed scene. The input is immutable after first dispatch.
-export async function startTraditionalScene({gateway,scenePlan,runtime='mock',timeoutMs=120000}={}) {
+export async function startTraditionalScene({gateway,scenePlan,runtime='mock',timeoutMs=120000,modelingMode}={}) {
   if(!gateway?.start||!gateway.taskStore)fail('A configured AgentGateway is required.');
   if(!['mock','queue'].includes(runtime))fail('Use explicit mock/queue runtime.');
   const compiled=compileTraditionalScenePlan(scenePlan),file=path.join(gateway.taskStore.rootDir,'traditional-scenes-v1',compiled.scene_id+'.json');
@@ -86,7 +86,7 @@ export async function startTraditionalScene({gateway,scenePlan,runtime='mock',ti
       // with a new input hash or idempotency key.
       result=await gateway.start({intent:'create_model',instruction:'Create this source-bound engineering assembly, preserving every existing root.',
         idempotency_key:`${compiled.scene_id}:${job.root_id}:create-v1`,
-        inputs:{runtime,task:job.task,timeout_ms:timeoutMs}});
+        inputs:{runtime,task:job.task,timeout_ms:timeoutMs,...(modelingMode?{modeling_mode:modelingMode}:{})}});
       entry={root_id:job.root_id,input_hash:job.input_hash,creation_task_id:result.task_id};state.roots.push(entry);
       await persist();
     }
@@ -192,11 +192,11 @@ export async function verifyTraditionalScene(gateway,task) {
 }
 
 export async function dispatchTraditionalScene(gateway,task) {
-  if(Object.keys(task.inputs).some(k=>!['scene_plan','runtime','timeout_ms','reverify'].includes(k))||!['mock','queue'].includes(task.inputs.runtime))fail('Scene creation uses only an explicit scene_plan, runtime and timeout.');
-  const state=await startTraditionalScene({gateway,scenePlan:task.inputs.scene_plan,runtime:task.inputs.runtime,timeoutMs:task.inputs.timeout_ms??120000});
+  if(Object.keys(task.inputs).some(k=>!['scene_plan','runtime','timeout_ms','reverify','modeling_mode','session_contract','connection_task_id'].includes(k))||!['mock','queue'].includes(task.inputs.runtime))fail('Scene creation uses only an explicit scene_plan, runtime and timeout.');
+  const state=await startTraditionalScene({gateway,scenePlan:task.inputs.scene_plan,runtime:task.inputs.runtime,timeoutMs:task.inputs.timeout_ms??120000,modelingMode:task.inputs.modeling_mode});
   const done=state.quality_accepted===true||state.state==='mock_geometry_created';
   return gateway.taskStore.transition(task.task_id,done?'completed':'awaiting_input',{reason:'traditional_scene_children_dispatched',patch:{
-    result:{kind:'traditional_scene_dispatch',...state,evidence_level:state.quality_accepted?'live_runtime':'scene_tasks_only'},
+    result:{kind:'traditional_scene_dispatch',...state,...(task.private?.modeling_selection?{modeling_selection:task.private.modeling_selection}:{}),evidence_level:state.quality_accepted?'live_runtime':'scene_tasks_only'},
     next_action:state.quality_accepted?{action:'connect_for_delivery',source_task_id:state.verification_task_id}:state.next_action||{action:'resume_scene_dispatch',task_id:task.task_id,quality_accepted:false}}});
 }
 

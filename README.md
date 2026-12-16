@@ -1,5 +1,7 @@
 # Local MCP for SketchUp
 
+**[0.5.1](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.1)** · Design editable parameters before modeling. On capable SketchUp 2027 hosts, choose an editable native procedure or ordinary geometry. The Agent reports which controls to edit, what changes together and whether the model still needs saving. [Usage and limits](docs/PARAMETER_FIRST_0.5.1.md).
+
 **[0.5.0](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0)** supports SketchUp 2027 native Procedures, in-place PBR material upgrades, isolated component material changes and scene-bound HDR lighting. [Install with your Agent](INSTALL_FOR_AGENTS.md) · [Modeling and appearance tests](docs/CANDIDATE_0.5.0.md).
 
 Earlier releases added array, alignment and mirror tools, bay insertion and removal, and native joint-gap measurements. [0.4.2 acceptance](docs/RELEASE_ACCEPTANCE.md).
@@ -54,7 +56,7 @@ A GLM investigation identified an MCP creation-QA scope issue and missing read-o
 
 ## 让 Agent 帮你安装或升级
 
-**把下面这句话发给 Agent，即可安装或升级 0.5.0。Apple Silicon Mac 支持 SketchUp 2026 和 2027，Windows x64 的 SketchUp 2026 提供独立安装预览。**
+**将下面的安装请求发给 Agent 即可安装或升级。0.5.1 正式版支持 Apple Silicon Mac 上的 SketchUp 2026 和 2027。Windows 用户请单独核对预览版的版本和适用范围。**
 
 把这句话发给 Agent；后续正式更新无需更换口令：
 
@@ -71,7 +73,7 @@ Agent 会发现最新正式版，固定该版本清单，校验服务包和签�
 
 ## Published platform packages
 
-Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.0 extension and bundled service were verified on 26.2.242 and 27.0.267. Windows x64 with SketchUp 2026 has a separate [v0.5.0-windows-preview.1 installation preview](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0-windows-preview.1). Windows 2027 native acceptance is pending.
+Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.1 extension and bundled service were verified on 26.2.242 and 27.0.267. The [v0.5.0-windows-preview.1 installation preview](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0-windows-preview.1) is an older, separate release for Windows x64 with SketchUp 2026. Never pair it with 0.5.1. Windows native acceptance is pending.
 
 ## Install and documentation
 
@@ -81,7 +83,7 @@ Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.0 extension an
 - Single-image reconstruction: [image structure](docs/IMAGE_STRUCTURE.md). These are approximate reconstructions with explicit scale/hidden-geometry assumptions, not single-photo measured replicas.
 - Third-party components and local distribution boundaries: [notices](THIRD_PARTY_NOTICES.md).
 
-Use the [installation guide](docs/INSTALL.md) and [0.5.0 signed-package acceptance](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/download/v0.5.0/RELEASE_ACCEPTANCE.md). Earlier acceptance records remain available with each release.
+Use the [installation guide](docs/INSTALL.md) and [0.5.1 signed-package acceptance](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/download/v0.5.1/RELEASE_ACCEPTANCE.md). Earlier records remain available with each release.
 
 ## 设计原则
 

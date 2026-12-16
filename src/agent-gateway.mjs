@@ -1,3 +1,6 @@
+import { PRODUCT_VERSION } from './version.mjs';
+import { parameterCreationCapability, parameterSelectionResult } from './parameter-design.mjs';
+import { evaluateParameterInput, prepareParameterCreation, continueParameterCreation, validateParameterCreationSubmission, prepareParameterCreationEdit, assertParameterCreationExecution, parameterCreationError, recoverParameterDesignPreflight, submitParameterDesignCorrection, resumeParameterDesignPreflight } from './parameter-design-gateway.mjs';
 import {genericProposalForObservedRoot} from './traditional-timber/native-generic-edit.mjs';
 import {nativeYfSupported,attachYfSourceToCreation,yfDianCreationExample} from './traditional-timber/native-yf-dian.mjs';
 import {nativeGenericSupported,attachGenericSourceToCreation} from './traditional-timber/native-generic.mjs';
@@ -290,7 +293,7 @@ export class AgentGateway {
     const { intent, instruction, interface_level = 'guided', client_capabilities = {}, idempotency_key, inputs = {} } = options;
     if (!SUPPORTED_INTENTS.has(intent)) throw new AgentContractError('INVALID_ARGUMENT', 'intent is not supported by Agent Contract v1.');
     if (intent === 'program_model' && !idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Program requires a stable idempotency_key');
-    if (intent === 'create_model' && (inputs.task||inputs.scene_plan) && !idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Common-task creation requires an idempotency_key retained across retries.', { details: { recovery_class: 'self_correctable', issues: [{ path: '/idempotency_key', message: 'Provide a stable unique request key.' }] } });
+    if (intent === 'create_model' && (inputs.task||inputs.scene_plan||inputs.parameter_design||inputs.modeling_mode==='native_parametric') && !idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Common-task creation requires an idempotency_key retained across retries.', { details: { recovery_class: 'self_correctable', issues: [{ path: '/idempotency_key', message: 'Provide a stable unique request key.' }] } });
     if (intent === 'deliver_model' && !idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Delivery requires a stable idempotency_key.');
     if (intent === 'reopen_delivered_model') {
       if (!idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Saved close/reopen requires a stable idempotency_key.');
@@ -340,7 +343,7 @@ export class AgentGateway {
       task = await withTaskTiming(task.task_id, 'start', () => this.runIntent(task));
       return createResultEnvelope({
         task: await this.taskStore.getTask(task.task_id),
-        ...((task.inputs?.parameter_edit || task.intent==='program_model') ? { ok: !task.last_error && task.state!=='failed', error: task.last_error || null } : {}),
+        ...((task.inputs?.parameter_edit || task.private?.parameter_creation || task.intent==='program_model' || task.result?.version_guidance) ? { ok: !task.last_error && task.state!=='failed', error: task.last_error || null } : {}),
         data: responseData(task)
       });
     } catch (error) {
@@ -364,6 +367,19 @@ export class AgentGateway {
     if (task.state === 'failed' && reviewedTimberRootUpdate(task.private?.existing_edit_plan)) {
       const original = await this.taskStore.findLateTimberUpdateClaim(task);
       if (original) return this.resumeLateTimberUpgrade(task, original);
+    }
+    if (task.intent === 'create_model' && task.state === 'understanding' && ['validating','accepted'].includes(task.private?.parameter_design_preflight?.status)) {
+      try {
+        const recovered = await resumeParameterDesignPreflight(this,task);
+        if (recovered) return createResultEnvelope({task:await this.taskStore.getTask(task_id),data:responseData(recovered),idempotentReplay:true});
+      } catch (error) { return this.handleTaskError(task,error); }
+    }
+    if (task.intent === 'create_model' && task.state === 'understanding' && task.inputs?.modeling_mode === 'static_geometry'
+      && task.inputs.code && !task.inputs.scene_plan && !task.inputs.source_image_model && !task.private?.creation) {
+      // The creation journal is persisted before any build dispatch; its absence
+      // proves this initial, code-only task has not reached native mutation.
+      try { task = await this.createModel(task); return createResultEnvelope({task:await this.taskStore.getTask(task_id),data:responseData(task),idempotentReplay:true}); }
+      catch (error) { return this.handleTaskError(task,error); }
     }
     if (task.intent === 'create_model' && task.private?.creation?.timber_rule_binding
       && ['executing', 'failed'].includes(task.state) && !task.private.creation.round.snapshot) {
@@ -390,9 +406,13 @@ export class AgentGateway {
         return createResultEnvelope({ task: await this.taskStore.getTask(task_id), ok: !task.last_error, error: task.last_error || null, data: responseData(task) });
       } catch (error) { return this.handleTaskError(task, error); }
     }
+    if (task.intent === 'create_model' && task.private?.parameter_creation && ['understanding', 'awaiting_input'].includes(task.state)) {
+      try { task = await continueParameterCreation(this, task); return createResultEnvelope({task: await this.taskStore.getTask(task_id), ok:!task.last_error, error:task.last_error || null, data: responseData(task), idempotentReplay: true}); }
+      catch (error) { return this.handleTaskError(task, error); }
+    }
     if (task.inputs?.parameter_edit && task.private?.parameter_execution) return this.continueParameterTaskEnvelope(task, {});
     if(task.intent==='create_model'&&task.inputs?.scene_plan&&['understanding','awaiting_input'].includes(task.state)) {
-      try {if(task.state==='awaiting_input')task=await this.taskStore.transition(task_id,'understanding',{reason:'resume_recorded_scene'});task=await dispatchTraditionalScene(this,task);return createResultEnvelope({task:await this.taskStore.getTask(task_id),data:responseData(task),idempotentReplay:true});}
+      try {if(task.state==='awaiting_input')task=await this.taskStore.transition(task_id,'understanding',{reason:'resume_recorded_scene'});task=await this.createModel(task);return createResultEnvelope({task:await this.taskStore.getTask(task_id),data:responseData(task),idempotentReplay:true});}
       catch(error){return this.handleTaskError(task,error);}
     }
     if (task.intent === 'verify_model' && (task.inputs?.creation_task_id||task.inputs?.scene_id) && task.state === 'verifying') {
@@ -500,6 +520,11 @@ export class AgentGateway {
     let task = await this.taskStore.getTask(task_id, { includePrivate: true });
     try {
       assertNoPublicApprovalToken(options);
+      // Historical correction requests must reach the idempotency replay before
+      // the now-frozen creation source is inspected. A fresh correction is
+      // validated against its signed proof after that replay lookup.
+      if (!Object.hasOwn(input, 'parameter_correction_token')) validateParameterCreationSubmission(task, input);
+      if ((task.private?.parameter_creation || task.private?.parameter_design_preflight?.status === 'rejected' || Object.hasOwn(input,'parameter_correction_token') || input.modeling_mode === 'native_parametric') && !idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Native parameter creation submission requires a stable idempotency key.');
       if (task.intent === 'reopen_delivered_model') {
         if (!idempotency_key) throw new AgentContractError('INVALID_ARGUMENT', 'Saved close/reopen submission requires a stable idempotency_key.');
         validateReopenDeliveredInput(input, { previous: task.inputs });
@@ -580,13 +605,27 @@ export class AgentGateway {
       });
     }
 
+    let correctedParameterTask;
+    try { correctedParameterTask = await submitParameterDesignCorrection(this, task, durableInput); }
+    catch (error) {
+      // An invalid/stale correction never changes the original task or proof.
+      const publicTask = await this.taskStore.getTask(task_id);
+      const envelope = createResultEnvelope({task:publicTask,ok:false,error,data:responseData(task)});
+      await this.taskStore.completeTaskOperation(claim,task_id,{response:envelope});
+      return envelope;
+    }
     try {
-      if (task.intent === 'reopen_delivered_model') {
+      if (correctedParameterTask) {
+        task = correctedParameterTask;
+        task = await this.runIntent(task);
+      } else if (task.intent === 'reopen_delivered_model') {
         task = await this.taskStore.update(task_id, { inputs: { ...task.inputs, ...durableInput } });
         if (task.state === 'awaiting_input') task = await this.taskStore.transition(task_id, 'understanding', { reason: 'reopen_input_received' });
         task = await reopenDeliveredModelTask(this, task);
       } else if (task.intent === 'apply_native_appearance' && task.private?.appearance_plan && !['completed', 'failed', 'cancelled', 'expired'].includes(task.state)) {
         task = await continueNativeAppearanceTask(this, task, { input: durableInput, submit: true });
+      } else if (task.intent === 'create_model' && task.private?.parameter_creation) {
+        task = await continueParameterCreation(this, task, {input: durableInput, submit: true, idempotencyKey: idempotency_key});
       } else if (task.state === 'awaiting_input') {
         if (task.inputs?.task && ['code', 'detail_spec', 'views', 'spec'].some(key => Object.hasOwn(durableInput, key))) throw new AgentContractError('INVALID_ARGUMENT', 'Common-task compiled code, views and quality requirements are server-owned. Submit a corrected task before execution, or use reviewed editing after creation.');
         if (task.intent === 'create_model' && task.private?.creation) {
@@ -597,6 +636,7 @@ export class AgentGateway {
           if (task.private.creation.round?.snapshot && Object.hasOwn(durableInput, 'code')) throw new AgentContractError('INVALID_ARGUMENT', 'Use refinement_code or reverify; the initial creation code is never replayed.');
         }
         const priorInputs = { ...task.inputs };
+        if (!task.private?.creation && !task.private?.parameter_creation && durableInput.modeling_mode === 'static_geometry' && !Object.hasOwn(durableInput, 'parameter_design')) delete priorInputs.parameter_design;
         if (durableInput.task && !task.private?.common_task && !task.private?.creation) {
           // A rejected mixed code/task request did not execute. Choosing a
           // corrected task replaces those unexecuted alternatives so recovery
@@ -626,7 +666,7 @@ export class AgentGateway {
         });
       }
       const publicTask = await this.taskStore.getTask(task_id);
-      const envelope = createResultEnvelope({ task: publicTask, data: responseData(task) });
+      const envelope = createResultEnvelope({ task: publicTask, ...(task.private?.parameter_creation || task.result?.version_guidance ? {ok:!task.last_error, error:task.last_error || null} : {}), data: responseData(task) });
       await this.taskStore.completeTaskOperation(claim, task_id, { response: envelope });
       return envelope;
     } catch (error) {
@@ -873,6 +913,7 @@ export class AgentGateway {
       const runtime = inputs.runtime || 'queue';
       assertRuntimePolicy(runtime, this.bridge.executionPolicy, task.intent);
       const {runtime: host} = await this.bridge.get_capabilities({runtime, timeoutMs: boundedQueueTimeoutMs(inputs.timeout_ms, 30_000)});
+      result.parameter_creation = parameterCreationCapability({runtime, capabilities:host});
       result.native_procedures = host.native_procedures || {api_available: false, supported_types: [], registered_families: []};
       if (runtime === 'queue' && nativeYfSupported(host, {kind:'traditional_timber'})) result.yf_dian_creation = yfDianCreationExample();
       if (runtime === 'queue') result.timber_selection_preview = {
@@ -896,12 +937,24 @@ export class AgentGateway {
       if (inputs.runtime === 'queue') result.queue = await this.bridge.queue_diagnostics({ includeFiles: false, timeoutMs });
       const capabilities = await this.bridge.get_capabilities({ runtime: inputs.runtime, timeoutMs });
       result.runtime = capabilities.runtime;
+      result.parameter_creation = parameterCreationCapability({runtime:inputs.runtime, capabilities:capabilities.runtime});
+      const pluginVersion = capabilities.runtime.plugin?.version;
+      if (inputs.runtime === 'queue' && pluginVersion && pluginVersion !== PRODUCT_VERSION) {
+        return this.connectionMismatch(task, pluginVersion);
+      }
       const inspected = inputs.runtime === 'queue' ? await this.bridge.get_model_info({runtime: inputs.runtime, timeoutMs})
         : await this.bridge.inspect_model({ runtime: inputs.runtime, includeSnapshot: false, timeoutMs });
       const currentModel = inputs.runtime === 'queue' ? Object.fromEntries(['kind', 'runtime', 'units', 'source_path', 'model_modified', 'totals', 'bounding_box', 'counts', 'warning_summary'].filter(key => Object.hasOwn(inspected, key)).map(key => [key, inspected[key]])) : inspected;
       result.current_model = markUntrustedData(currentModel, 'sketchup_model_entities');
       if (inputs.runtime === 'queue') {
-        const session_contract = (await this.bridge.create_queue_handshake({ timeoutMs, expires_in_ms: Math.min(300000, Math.max(120000, timeoutMs)) })).session_contract;
+        let session_contract;
+        try {
+          ({session_contract} = await this.bridge.create_queue_handshake({ timeoutMs, expires_in_ms: Math.min(300000, Math.max(120000, timeoutMs)) }));
+        } catch (error) {
+          if (!['HANDSHAKE_CAPABILITIES_MISMATCH','HANDSHAKE_PLUGIN_VERSION_MISMATCH'].includes(error.code)) throw error;
+          return this.connectionMismatch(task, pluginVersion, error);
+        }
+        if (session_contract.plugin_version !== PRODUCT_VERSION) return this.connectionMismatch(task, session_contract.plugin_version);
         task = await this.taskStore.update(task.task_id, { private: { ...task.private, connection: { session_contract } } });
         // Signed payloads cannot pass through no-files projection: removing a
         // model source path would invalidate the signature. Keep the original
@@ -914,6 +967,19 @@ export class AgentGateway {
     }
     result.next_steps = topic === 'start' ? [discoverCall({ topic: 'tasks' }), discoverCall({ topic: 'connect', runtime: 'queue' })] : [];
     return this.taskStore.transition(task.task_id, 'completed', { reason: 'model_accessibility_discovered', patch: { result, next_action: topic === 'start' ? { action: 'discover_tasks', ...discoverCall({ topic: 'tasks' }) } : null } });
+  }
+
+  async connectionMismatch(task, pluginVersion, error) {
+    const mismatch = error || new AgentContractError('HANDSHAKE_PLUGIN_VERSION_MISMATCH', 'The SketchUp plugin and MCP service versions differ.');
+    const guidance = { server_version: PRODUCT_VERSION, plugin_version: pluginVersion || null,
+      mismatch_field: mismatch.details?.field || 'plugin_version',
+      options: ['Install the plugin matching this service.', 'Switch to the service matching the installed plugin.'],
+      then: 'Restart SketchUp and the service, then discover connect again.' };
+    return this.taskStore.transition(task.task_id, 'awaiting_input', {reason:'connection_version_mismatch', patch:{
+      last_error: normalizeAgentError(mismatch), next_action: {action:'align_plugin_and_service',reason:guidance.then},
+      result: {kind:'model_accessibility_discovery',topic:'connect',gateway_creation_allowed:false,
+        evidence_level:'live_read_only',version_guidance:guidance}
+    }});
   }
 
   async materializeConnectionInput(input, fallbackRuntime) {
@@ -958,6 +1024,18 @@ export class AgentGateway {
   }
 
   async preflightModeling(task) {
+    const inputs = task.inputs;
+    if (!inputs.timber_upgrade && (inputs.modeling_mode === 'native_parametric' || inputs.parameter_design !== undefined
+      || (!inputs.task && !inputs.scene_plan && (inputs.code || inputs.refinement_code || inputs.source_image_model)))) {
+      const runtime = inputs.runtime || 'mock';
+      assertRuntimePolicy(runtime, this.bridge.executionPolicy, task.intent);
+      const {runtime: capabilities} = await this.bridge.get_capabilities({runtime,timeoutMs:boundedQueueTimeoutMs(inputs.timeout_ms,30_000)});
+      const {selection:selected, document} = evaluateParameterInput(inputs, runtime, capabilities);
+      const capability = selected.requires_choice ? selected : parameterCreationCapability({inputs,runtime,capabilities,document});
+      const result = {...parameterSelectionResult(capability), mode:selected.mode, execution_started:false,
+        design_validated:Boolean(selected.design), evidence_level:'preflight_only'};
+      return this.taskStore.transition(task.task_id,'completed',{reason:'parameter_creation_preflight',patch:{result,next_action:null}});
+    }
     if(task.inputs.timber_upgrade) {
       if(Object.keys(task.inputs).some(k=>!['timber_upgrade','runtime','timeout_ms'].includes(k)))throw new AgentContractError('INVALID_ARGUMENT','Timber upgrade preview accepts only its source binding and queue runtime.');
       if (Object.hasOwn(task.inputs.timber_upgrade,'selection')) {
@@ -1012,6 +1090,7 @@ export class AgentGateway {
   }
 
   async prepareReviewedExistingEdit(task) {
+    const parameterCreation = task.inputs.parameter_creation_task_id ? await prepareParameterCreationEdit(this, task) : null;
     let nativeAssembly=null;
     if(task.inputs.native_assembly_plan){
       if(task.inputs.runtime!=='queue'||task.inputs.save_model===true||
@@ -1050,11 +1129,11 @@ export class AgentGateway {
     const operations = sourceProposal?.proposal.operation_proposal
       || sourceDesignChange?.change_plan.operations
       || sourceVisualCorrection?.private_patch.operations
-      || nativeAssembly?.operations || timberUpgrade?.operations || assetEdit?.operations || layoutEdit?.operations || task.inputs.operations;
+      || parameterCreation?.operations || nativeAssembly?.operations || timberUpgrade?.operations || assetEdit?.operations || layoutEdit?.operations || task.inputs.operations;
     const targets = sourceProposal?.proposal.selected_targets
       || sourceDesignChange?.change_plan.targets
       || sourceVisualCorrection?.private_patch.targets
-      || nativeAssembly?.targets || timberUpgrade?.targets || assetEdit?.targets || layoutEdit?.targets || task.inputs.targets;
+      || parameterCreation?.targets || nativeAssembly?.targets || timberUpgrade?.targets || assetEdit?.targets || layoutEdit?.targets || task.inputs.targets;
     if (!timberUpgrade && operations?.some(op=>Object.hasOwn(op??{},'timber_source'))) {
       throw new AgentContractError('OPERATION_NOT_ALLOWED','A timber root conversion requires the server-verified timber_upgrade source.');
     }
@@ -1112,6 +1191,8 @@ export class AgentGateway {
       } : sourceVisualCorrection ? {
         expected_model_revision: sourceVisualCorrection.binding.model_revision,
         expected_model_key: sourceVisualCorrection.binding.model_key
+      } : parameterCreation ? {
+        expected_model_revision: parameterCreation.binding.model_revision, expected_model_key: parameterCreation.binding.model_key
       } : timberUpgrade ? {
         expected_model_revision: timberUpgrade.binding.model_revision, expected_model_key: timberUpgrade.binding.model_key
       } : layoutEdit ? {
@@ -1191,6 +1272,7 @@ export class AgentGateway {
           ...refreshed.private,
           existing_edit_plan: prepared.plan,
           ...(layoutEdit ? { layout_edit_plan: layoutEdit } : {}),
+          ...(parameterCreation ? { parameter_creation_binding: parameterCreation.binding } : {}),
           ...(assetEdit ? { native_asset_edit: assetEdit } : {}),
           ...(timberUpgrade ? { timber_upgrade: timberUpgrade.binding, timber_upgrade_operation_hash:sha256Canonical(timberUpgrade.operations) } : {}),
           ...(sourceProposal ? { source_proposal: sourceProposal.binding } : {}),
@@ -1350,6 +1432,7 @@ export class AgentGateway {
   }
 
   async executeReviewedExistingEdit(task, input, claim) {
+    await assertParameterCreationExecution(this, task, input);
     const binding = reviewedTaskAuthorizationBinding(task, this.bridge.executionPolicy);
     const plan = binding.plan;
     const runtime = plan.runtime;
@@ -1538,9 +1621,9 @@ export class AgentGateway {
       if (['completed', 'awaiting_review'].includes(task.state)) return task;
       throw new AgentContractError('MUTATION_RECEIPT_INVALID', 'The mutation receipt task is not at a recoverable post-commit state.');
     }
-    const session = task.private?.late_timber_session || task.inputs.session_contract
+    const session = task.private?.parameter_creation_binding || task.private?.late_timber_session || task.inputs.session_contract
       || receipt.finalizer.applied_result?.assembly_document_binding;
-    const needsOriginalSession = task.private?.late_timber_claim_id
+    const needsOriginalSession = task.private?.parameter_creation_binding || task.private?.late_timber_claim_id
       || (receipt.finalizer.kind === 'committed_assembly_replacement' && session?.document_id && session?.session_id);
     const finalization = await observeExistingModelEditExecutionState({
       bridge: this.bridge,
@@ -2629,6 +2712,10 @@ export class AgentGateway {
   }
 
   async createModel(task) {
+    if (task.private?.parameter_creation) return continueParameterCreation(this, task);
+    const parameterRoute = await prepareParameterCreation(this, task);
+    task = parameterRoute.task;
+    if (parameterRoute.handled) return task;
     if(task.inputs.scene_plan)return dispatchTraditionalScene(this,task);
     if (task.inputs.source_image_model && task.private?.image_model_creation?.approved) await assertFrozenImageCreation(this,task);
     if (task.inputs.source_image_model && !task.private?.image_model_creation?.approved) return prepareImageModelCreation(this, task);
@@ -3052,7 +3139,7 @@ export class AgentGateway {
         last_error: null,
         inputs: nextInputs,
         private: { ...task.private, creation: { ...creation, rounds, per_part_failure_streak: streaks, round: { ...creation.round, phase: 'verified', captures, capture_error: captureError } } },
-        result: { ...(task.private?.image_model_creation ? { image_model: { source_image_model:task.inputs.source_image_model, assumptions:task.private.image_model_creation.plan.assumptions, scale_mode:task.private.image_model_creation.plan.scale_mode, complete_model_delivered:false, visual_acceptance:'pending' } } : {}), kind: task.private?.frozen_creation_verification ? 'verify_creation_result' : 'create_model_result', snapshot, qa, quality, quality_status: quality.quality_status, quality_accepted: quality.quality_accepted, evidence_level: quality.evidence_level, iteration: rounds.length, identity_map: creation.identity_map,
+        result: { ...(task.private?.image_model_creation ? { image_model: { source_image_model:task.inputs.source_image_model, assumptions:task.private.image_model_creation.plan.assumptions, scale_mode:task.private.image_model_creation.plan.scale_mode, complete_model_delivered:false, visual_acceptance:'pending' } } : {}), kind: task.private?.frozen_creation_verification ? 'verify_creation_result' : 'create_model_result', ...(task.private?.modeling_selection ? {modeling_selection: task.private.modeling_selection} : {}), snapshot, qa, quality, quality_status: quality.quality_status, quality_accepted: quality.quality_accepted, evidence_level: quality.evidence_level, iteration: rounds.length, identity_map: creation.identity_map,
           ...(task.private?.frozen_creation_verification ? { source_creation_task_id: task.private.frozen_creation_verification.creation_task_id,
             parameter_task_id: task.private.frozen_creation_verification.parameter_task_id, geometry_built: false, specification_hash: creation.frozen_spec.hash } : {}),
           ...(task.inputs.task ? { parameter_edit_support: creation.parameter_edit_support || { baseline_captured: false, planning_available: false, execution_available: false, blockers: ['trusted_initial_parameter_readback_unavailable'] } } : {}) },
@@ -3383,6 +3470,12 @@ export class AgentGateway {
 
   async handleTaskError(task, error) {
     let current = await this.taskStore.getTask(task.task_id, { includePrivate: true });
+    const correctedPreflight = await recoverParameterDesignPreflight(this, current, error);
+    if (correctedPreflight) return createResultEnvelope({task:await this.taskStore.getTask(current.task_id),ok:false,error:correctedPreflight.last_error,data:responseData(correctedPreflight)});
+    if (current.intent === 'create_model' && current.private?.parameter_creation && ['understanding','awaiting_input'].includes(current.state)) {
+      current = await parameterCreationError(this, current, error);
+      return createResultEnvelope({task:await this.taskStore.getTask(current.task_id), ok:false, error:current.last_error, data:responseData(current)});
+    }
     if (current.intent === 'reopen_delivered_model') {
       current = await reopenDeliveredModelError(this, current, error);
       return createResultEnvelope({ task: await this.taskStore.getTask(current.task_id), ok: false, error: current.last_error, data: responseData(current) });
@@ -3562,6 +3655,14 @@ function boundedQueueTimeoutMs(value, fallback) {
 
 function sourcePromotionIdempotencyKey(intent, inputs = {}) {
   if (intent !== 'reviewed_existing_model_edit') return null;
+  if (inputs.parameter_creation_task_id !== undefined) {
+    if (typeof inputs.parameter_creation_task_id !== 'string' || !/^task_[0-9a-f-]+$/i.test(inputs.parameter_creation_task_id)
+      || inputs.runtime !== 'queue' || inputs.save_model !== false
+      || Object.keys(inputs).some(key => !['parameter_creation_task_id','parameter_creation_operation_id','runtime','save_model','timeout_ms','session_contract','connection_task_id'].includes(key))) return null;
+    if (inputs.parameter_creation_operation_id !== undefined && !/^parameter-operation:[0-9a-f]{64}$/.test(inputs.parameter_creation_operation_id)) return null;
+    const identity = inputs.parameter_creation_operation_id ? {task_id:inputs.parameter_creation_task_id,operation_id:inputs.parameter_creation_operation_id} : inputs.parameter_creation_task_id;
+    return `server-parameter-creation-promotion:${sha256Canonical(identity).slice(7)}`;
+  }
   if (inputs?.source_visual_correction) {
     if (typeof inputs.source_visual_correction !== 'string'
       || !/^source_visual_correction:task_[0-9a-f-]+$/i.test(inputs.source_visual_correction)

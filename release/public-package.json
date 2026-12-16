@@ -1,6 +1,6 @@
 {
   "name": "local-mcp-for-sketchup",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Independent, offline-capable local MCP bridge for reviewed SketchUp modeling workflows.",
@@ -18,6 +18,8 @@
     "examples/native-procedures/",
     "scripts/prepare-single-image-pbr.mjs",
     "docs/staged-pbr-package.md",
+    "docs/PARAMETER_FIRST_0.5.1.md",
+    "docs/plans/0.5.1-parameter-first.md",
     "docs/examples/photo-pbr-hdri.md",
     "LICENSE",
     "NOTICE",

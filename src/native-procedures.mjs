@@ -111,7 +111,7 @@ export function validateNativeProcedureOperation(operation) {
     if (ENUMS[key] && !ENUMS[key].includes(value)) invalid(`invalid ${key}.`);
     if (BOOLEAN_KEYS.has(key) && typeof value !== 'boolean') invalid(`${key} must be boolean.`);
     if (key === 'count' && (!Number.isSafeInteger(value) || value < 2 || value > 10000)) invalid('count must be an integer from 2 to 10000.');
-    if (['distance', 'gap'].includes(key) && (typeof value !== 'number' || !Number.isFinite(value) || (key === 'gap' ? value < 0 : value <= 0))) invalid(`${key} must be finite and positive, in millimeters.`);
+    if (['distance', 'gap'].includes(key) && (typeof value !== 'number' || !Number.isFinite(value) || (key === 'gap' ? value < 0 : value <= 0))) invalid(`${key} must be finite and ${key === 'gap' ? 'non-negative' : 'positive'}, in millimeters.`);
   }
   if (attach && operation.procedure_type === 'solid_tools' && !Object.hasOwn(operation.parameters, 'operation')) invalid('solid_tools attach requires operation.');
   if (attach && operation.procedure_type === 'copy_along' && operation.parameters.placement_mode !== 'corners') {
@@ -136,6 +136,17 @@ export function nativeProcedureOperations(document) {
   return found;
 }
 
+// The same runtime contract drives both the advertised single-root choices
+// and the final operation check. Discovery never dispatches a modeling call.
+export function supportedNativeAttachments(runtime, capabilities) {
+  const native = capabilities?.native_procedures;
+  if (runtime !== 'queue' || native?.version !== NATIVE_PROCEDURES_VERSION || native.api_available !== true
+    || native.length_units !== 'mm' || !Array.isArray(native.supported_types)
+    || !Array.isArray(native.instance_policies) || !native.instance_policies.includes('single')
+    || !Array.isArray(capabilities.supported_operations) || !capabilities.supported_operations.includes('native_procedure_attach')) return [];
+  return NATIVE_PROCEDURE_TYPES.filter(type => native.supported_types.includes(type));
+}
+
 export function assertNativeProcedureRuntime(document, runtime, capabilities) {
   assertTimberBayRuntime(document, runtime, capabilities);
   const operations = nativeProcedureOperations(document);
@@ -156,6 +167,10 @@ export function assertNativeProcedureRuntime(document, runtime, capabilities) {
     }
     if (op.op === 'native_procedure_detach' && native.detach_available === false) {
       throw new AgentContractError('OPERATION_NOT_ALLOWED', 'This host does not expose make_non_procedural.', { details });
+    }
+    if (op.op === 'native_procedure_attach' && op.instance_policy === 'single' && NATIVE_PROCEDURE_TYPES.includes(op.procedure_type)
+      && !supportedNativeAttachments(runtime, capabilities).includes(op.procedure_type)) {
+      throw new AgentContractError('OPERATION_NOT_ALLOWED', 'This host does not support the requested single-instance attachment.', { details });
     }
     if (!op.procedure_type || NATIVE_PROCEDURE_TYPES.includes(op.procedure_type)) continue;
     const family = native?.registered_families?.find(f => f.id === op.procedure_type);

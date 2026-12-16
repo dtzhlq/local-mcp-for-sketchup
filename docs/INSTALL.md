@@ -1,10 +1,12 @@
 # Install or upgrade the formal release
 
+See [parameter-first modeling](PARAMETER_FIRST_0.5.1.md) for the controls and editing limits in 0.5.1.
+
 The [development and host test record](CANDIDATE_0.5.0.md) describes the Procedures, PBR and HDRI workflows.
 
 Use the stable [Agent entrypoint](../INSTALL_FOR_AGENTS.md). It resolves the latest non-draft, non-prerelease release, pins its manifest and verifies the exact service/RBZ pair. Do not install main source or use development source-preview helpers for a formal release.
 
-[Release 0.5.0](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0) provides 48 tools, bundled Node and an officially signed RBZ. Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.0 extension and bundled service were verified on 26.2.242 and 27.0.267. Windows x64 with SketchUp 2026 has a separate [v0.5.0-windows-preview.1 installation preview](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0-windows-preview.1). Windows 2027 native acceptance is pending. [Signed-package acceptance](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/download/v0.5.0/RELEASE_ACCEPTANCE.md).
+[Release 0.5.1](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.1) provides 48 tools, bundled Node and an officially signed RBZ. Apple Silicon Mac supports SketchUp 2026 and 2027. The signed 0.5.1 extension and bundled service were verified on 26.2.242 and 27.0.267. The [v0.5.0-windows-preview.1 installation preview](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0-windows-preview.1) is an older, separate release for Windows x64 with SketchUp 2026. Never pair it with 0.5.1. Windows native acceptance is pending. [Signed-package acceptance](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/download/v0.5.1/RELEASE_ACCEPTANCE.md).
 
 Install into a separate versioned directory; preserve the old server/plugin and configuration backup. Upgrade only the confirmed MCP entry's executable and server paths, preserving unrelated settings. Avoid duplicate legacy/new Ruby loaders, then restart around saved user documents and choose Extensions → Alma SketchUp MCP → Start Bridge, then check tools/list and the live plugin handshake. A plugin-only or stdio-only result is not complete live installation.
 
