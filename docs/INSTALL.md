@@ -1,5 +1,7 @@
 # Install or upgrade the formal release
 
+The current source iteration is [0.5.1 parameter-first modeling](PARAMETER_FIRST_0.5.1.md); it has not been published or installed by this task. The [0.5.0 host record](CANDIDATE_0.5.0.md) retains its historical candidate terminology. Ordinary installation resolves published packages as described below.
+
 The [development and host test record](CANDIDATE_0.5.0.md) describes the Procedures, PBR and HDRI workflows.
 
 Use the stable [Agent entrypoint](../INSTALL_FOR_AGENTS.md). It resolves the latest non-draft, non-prerelease release, pins its manifest and verifies the exact service/RBZ pair. Do not install main source or use development source-preview helpers for a formal release.

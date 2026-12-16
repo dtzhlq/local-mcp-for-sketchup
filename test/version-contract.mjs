@@ -18,7 +18,7 @@ const [packageJson, packageLock, publicPackageJson, publicPackageLock, installTe
   fs.readFile(path.join(repoRoot, 'sketchup_plugin', 'alma_sketchup_mcp.rb'), 'utf8')
 ]);
 
-assert.equal(PRODUCT_VERSION, '0.5.0');
+assert.equal(PRODUCT_VERSION, '0.5.1');
 for (const packageMetadata of [packageJson, publicPackageJson]) {
   assert.equal(packageMetadata.version, PRODUCT_VERSION);
 }
@@ -51,7 +51,7 @@ assert.deepEqual(
   uniqueRubyConstant(pluginSource, 'CAPABILITY_MANIFEST_VERSION'),
   [CAPABILITY_MANIFEST_VERSION]
 );
-assert.equal(RUNTIME_CAPABILITY_VERSION, '0.5.0-desktop.1');
+assert.equal(RUNTIME_CAPABILITY_VERSION, '0.5.1-desktop.1');
 assert.equal(CAPABILITY_MANIFEST_VERSION, '2026-09-modeling-uplift-alpha.1');
 
 process.stdout.write(`${JSON.stringify({

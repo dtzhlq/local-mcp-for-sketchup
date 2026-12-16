@@ -18,6 +18,9 @@ assert.ok(entry.includes(`**v${publishedExampleVersion}**`));
 assert.ok(entry.includes(`releases/download/v${publishedExampleVersion}/agent-install.v1.json`));
 if (PRODUCT_VERSION === publishedExampleVersion) {
   assert.ok(!entry.includes(`**${PRODUCT_VERSION} local candidate**`));
+} else {
+  assert.ok(entry.includes(`**${PRODUCT_VERSION} development**`));
+  assert.ok(!entry.includes(`releases/download/v${PRODUCT_VERSION}/`));
 }
 assert.ok(entry.includes(`${TOOL_NAMES.length} tools`));
 for (const document of [entry, readme, install]) {

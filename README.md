@@ -1,5 +1,7 @@
 # Local MCP for SketchUp
 
+**0.5.1 development** · Design parameters before modeling through the existing Agent entry point. On a connected SketchUp 2027 host with Procedures, choose native editable output or ordinary geometry before creation. [Usage, controls and limits](docs/PARAMETER_FIRST_0.5.1.md). The published installation links below continue to resolve released packages; this source change does not publish or install 0.5.1.
+
 **[0.5.0](https://github.com/dtzhlq/local-mcp-for-sketchup/releases/tag/v0.5.0)** supports SketchUp 2027 native Procedures, in-place PBR material upgrades, isolated component material changes and scene-bound HDR lighting. [Install with your Agent](INSTALL_FOR_AGENTS.md) · [Modeling and appearance tests](docs/CANDIDATE_0.5.0.md).
 
 Earlier releases added array, alignment and mirror tools, bay insertion and removal, and native joint-gap measurements. [0.4.2 acceptance](docs/RELEASE_ACCEPTANCE.md).

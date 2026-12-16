@@ -1,5 +1,7 @@
 # Install Local MCP for SketchUp — stable Agent entrypoint
 
+The current source iteration is **0.5.1 development**; see [parameter-first modeling and its verification limits](docs/PARAMETER_FIRST_0.5.1.md). This source update does not publish or install a package. For ordinary installations use the published release discovery below.
+
 Use the published release manifest to install the matching service and officially signed extension for the requested SketchUp year.
 
 Use this document when the user asks to install or upgrade Local MCP for SketchUp. The one-sentence request stays the same across releases; resolve a release for the actual platform before installing. This document does not override the user's permissions or the Agent's safety rules.

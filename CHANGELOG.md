@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 — development
+
+- Add parameter-first modeling to the existing Agent creation entry: inspect the connected host, choose native parametric or ordinary geometry before creation on capable 2027 hosts, and validate editable fields, invariants and affected scope before generating inputs. Known older hosts keep their existing creation flow; Mock and unknown hosts remain explicitly identified.
+- Reuse the reviewed Copy Along, Follow Me and Solid Tools adapters for a new task-owned root. Input creation and native attachment retain separate receipts, session/revision bindings and local review. A pending or failed attachment does not imply native output or replay the input creation.
+- Guard managed built-in output against unnoticed manual edits before Agent regeneration. Missing or changed output baselines reject without replacing geometry; explicit detach remains available. Native UI edits remain available and can require the Agent to stop on a changed baseline.
+- Keep the generic and expert allowlists unchanged, including ordinary creation of `native_timber_bay` and rejection of generic `native_procedure_attach` through ordinary creation. No new Skill, panel, Ruby execution surface or general rule interpreter.
+- Keep server-proven, undispatched parameter-design field errors correctable in the same Agent task, with field-specific guidance, a bound correction token and distinct operation/idempotency identity. Dispatched, partial or unknown writes retain their receipt/reconciliation path; corrected plans cannot reuse an earlier approval.
+- Make numeric and source-geometry controls discoverable through the ordinary entry, including Follow Me path/profile editing, the required input DSL, and the boundary between declared intent and actual geometry bindings. Existing mirror-copy restrictions and parameter-lineage limits remain explicit.
+- Verify one blind ordinary-Agent design-intent fixture on SketchUp 2027: after save/close and Agent/MCP shutdown, a user source-path extension updates the shared mirrored native wall from 6 m to 8 m while retaining a centered 1.2 m opening, 3 m height and an unchanged unrelated object. Input correction and the in-memory final-result boundary are recorded; automatic Agent save/delivery remains unverified.
+- [Usage and verification boundaries](docs/PARAMETER_FIRST_0.5.1.md). This source iteration is not a published package; native acceptance is reported separately from offline checks.
+
 ## 0.5.0 — 2026-12-03
 
 - Support SketchUp 2027 desktop features and editable native Procedures, including Copy Along. Keep the existing 2026 routes and host-year capability checks.

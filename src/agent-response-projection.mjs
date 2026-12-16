@@ -234,7 +234,7 @@ export async function presentAgentResultEnvelope({ envelope, task, taskStore } =
   };
   if (serializedChars(safeEnvelope) <= policy.max_context_chars) return safeEnvelope;
 
-  const minimalResult = minimalAgentPayload(safeResult, projectionArtifact.handle);
+  const minimalResult = minimalAgentPayload(safeResult, projectionArtifact.handle, policy.max_context_chars);
   safeEnvelope = {
     ...safeEnvelope,
     result: minimalResult,
@@ -450,6 +450,8 @@ function compactNativeProcedures(source,handle,minimal=false) {
 
 function compactAgentPayload(payload, fullResultHandle) {
   const source = payload && typeof payload === 'object' ? payload : {};
+  if (source.kind === 'parameter_design_preflight_error') return compactParameterPreflightError(source, fullResultHandle);
+  if (['parameter_creation_result','parameter_design_selection'].includes(source.kind)) return compactParameterCreation(source, fullResultHandle);
   if (source.kind === 'image_structure') return { kind: source.kind, goal: source.goal, source_understanding: source.source_understanding, source_image_model: source.source_image_model, plan_hash: source.plan_hash, instance_count: source.instance_count, goal_gaps: source.goal_gaps, complete_model_delivered: false, full_result_artifact: fullResultHandle };
   if (source.kind === 'native_timber_selection_preview') return compactTimberSelection(source,fullResultHandle);
   if (source.topic === 'native_procedures') return compactNativeProcedures(source,fullResultHandle);
@@ -609,6 +611,7 @@ function compactAgentPayload(payload, fullResultHandle) {
       qa: compactQa(source.qa),
       report: compactQa(source.report),
       ...(source.image_model ? { image_model: { source_image_model:source.image_model.source_image_model, scale_mode:source.image_model.scale_mode, assumption_count:source.image_model.assumptions?.length, visual_acceptance:source.image_model.visual_acceptance, complete_model_delivered:false } } : {}),
+      ...(source.modeling_selection ? {modeling_selection:source.modeling_selection} : {}),
       quality_status: source.quality_status,
       status: source.status,
       quality_accepted: source.quality_accepted,
@@ -648,8 +651,10 @@ function compactAgentPayload(payload, fullResultHandle) {
   return { ...common, ...primitives };
 }
 
-function minimalAgentPayload(payload, fullResultHandle) {
+function minimalAgentPayload(payload, fullResultHandle, contextLimit = 4096) {
   const source = payload && typeof payload === 'object' ? payload : {};
+  if (source.kind === 'parameter_design_preflight_error') return compactParameterPreflightError(source, fullResultHandle, true, contextLimit);
+  if (['parameter_creation_result','parameter_design_selection'].includes(source.kind)) return compactParameterCreation(source, fullResultHandle, true);
   if (source.kind === 'image_structure') return { kind: source.kind, goal: source.goal, source_understanding: source.source_understanding, source_image_model: source.source_image_model, plan_hash: source.plan_hash, instance_count: source.instance_count, goal_gaps: source.goal_gaps, complete_model_delivered: false, full_result_artifact: fullResultHandle };
   if (source.kind === 'native_timber_selection_preview') return compactTimberSelection(source,fullResultHandle,true);
   if (source.topic === 'native_procedures') return compactNativeProcedures(source,fullResultHandle,true);
@@ -666,6 +671,7 @@ function minimalAgentPayload(payload, fullResultHandle) {
       kind: source.kind,
       status: source.status,
       ...(source.image_model ? { image_model: { source_image_model:source.image_model.source_image_model, scale_mode:source.image_model.scale_mode, assumption_count:source.image_model.assumptions?.length, visual_acceptance:source.image_model.visual_acceptance, complete_model_delivered:false } } : {}),
+      ...(source.modeling_selection ? {modeling_selection:source.modeling_selection} : {}),
       quality_status: source.quality_status,
       quality_accepted: source.quality_accepted,
       evidence_level: source.evidence_level,
@@ -784,11 +790,13 @@ function compactWorkflow(source, fullResultHandle, minimal = false) {
 
 function compactFirstUse(source, minimal = false) {
   if (minimal) return { kind: source.kind, topic: 'start',
-    entry: 'Discover tasks for creation; workflows task_name=traditional_scene|array_align|mirror_layout for scene/layout inputs.',
-    execution: 'Preflight, trusted review and fresh queue connection required. Resume original task after uncertainty.',
-    delivery: 'Review quality, save, deliver and stop. Reopen only on explicit user request.' };
+    entry: 'Discover tasks or workflows task_name for creation/layout inputs.',
+    native_creation: 'Local edit controls: get_docs topic=native_procedures (numeric or source geometry).',
+    execution: 'Preflight, review, connect. Resume original task after uncertainty.',
+    delivery: 'Review quality, save and deliver. Reopen only on explicit user request.' };
   return { kind: source.kind, topic: 'start', evidence_level: 'preflight_only', units: 'mm', current_model: 'not_checked',
     entry: 'Discover topic=tasks for creation kinds, or topic=workflows with task_name for the next template.',
+    native_creation: 'For native local editability read get_docs topic=native_procedures. 2027 creation chooses modeling_mode before writing; native_parametric requires parameter_design plus one-new-root JSON DSL. Follow Me path/profiles are source controls, not numeric items.',
     scenes: 'Multiple independent assembly roots: workflows task_name=traditional_scene; preflight/create use inputs.scene_plan.',
     layout: 'Array/align and mirror copies: workflows task_name=array_align|mirror_layout, then reviewed_existing_model_edit inputs.layout_edit.',
     execution: 'Preflight first; queue needs fresh connection_task_id and trusted approval. Keep task_id/idempotency_key; resume uncertainty without replay.',
@@ -1077,6 +1085,7 @@ function compactApprovalChallenge(value) {
 
 function compactNextAction(value, { minimal = false } = {}) {
   if (!value || typeof value !== 'object') return value || null;
+  if (value.action === 'correct_parameter_design') return { action: value.action, tool: value.tool, required: ['input.parameter_correction_token', 'corrected fields', 'new idempotency_key'] };
   const next = {
     action: value.action,
     then_tool: value.then_tool,
@@ -1257,6 +1266,7 @@ function canonicalObjectKeys(value) {
 
 function compactError(value, { minimal = false } = {}) {
   if (!value || typeof value !== 'object') return value || null;
+  if (value.details?.field_errors && value.code === 'INVALID_ARGUMENT') return { code: value.code, message: 'See result.field_errors; correct this task before dispatch.', retryable: value.retryable === true };
   return {
     code: value.code,
     message: value.message,
@@ -1417,4 +1427,55 @@ function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum) return fallback;
   return parsed;
+}
+
+function compactParameterCreation(source, fullResultHandle, minimal = false) {
+  const design=source.parameter_design;
+  const native=source.native_procedure;
+  const controls=native?.control_summary;
+  return {kind:source.kind, stage:source.stage, host:minimal?{classification:source.host?.classification,version:source.host?.version,native_available:source.host?.native_available}:source.host, modeling_mode:source.modeling_mode,
+    geometry_created:source.geometry_created, outcome_unknown:source.outcome_unknown, native_generated:source.native_generated,
+    choices:source.choices, ...(minimal?{}:{native_design_example:source.native_design_example}), supported_procedures:source.supported_procedures,
+    ...(source.control_contract?{control_contract:compactParameterControlContract(source.control_contract,minimal)}:{}), ...(minimal?{}:{creation_task_id:source.creation_task_id}), review_task_id:source.review_task_id,
+    affected_scope:source.affected_scope, evidence_level:source.evidence_level, ...(minimal?{}:{model_revision:source.model_revision}),
+    ...(design?{parameter_design:{procedure_type:design.procedure_type, ...(minimal?{}:{target_id:design.target_id,parameters:design.parameters}),
+      editable_parameters:design.editable_parameters, invariants:design.invariants?.slice(0,minimal?1:3).map(value=>value.slice(0,minimal?100:160)),
+      ...(design.invariants?.length>(minimal?1:3)?{additional_invariants:design.invariants.length-(minimal?1:3)}:{}),
+      ...(minimal?{}:{affected_scope:design.affected_scope,input_groups:design.input_groups,enforced_invariants:design.enforced_invariants,
+      native_edit_boundary:design.native_edit_boundary,invariant_boundary:design.invariant_boundary})}}:{}),
+    ...(native?{actual_controls:source.actual_controls,native_editing:source.native_editing,
+      native_procedure:{procedure_type:native.procedure_type, mutable:native.mutable,
+      control_summary:controls?{entity_count:controls.entities?.length,edge_count:controls.edges?.length,truncated:controls.truncated,
+        coordinate_space:controls.coordinate_space,length_units:controls.length_units}:undefined,
+      ...(minimal?{}:{output_summary:native.output_summary}),output_edit_guard:native.output_edit_guard}}:{}),
+    ...(source.approval_challenge?{approval_challenge:minimal ? {challenge_id:source.approval_challenge.challenge_id,
+      task_id:source.approval_challenge.task_id,risk_level:source.approval_challenge.risk_level,status:source.approval_challenge.status}
+      : compactApprovalChallenge(source.approval_challenge)}:{}),
+    ...(source.blocker?{blocker:minimal?{code:source.blocker.code}:compactError(source.blocker)}:{}),full_result_artifact:fullResultHandle};
+}
+
+
+function compactParameterControlContract(contract, minimal = false) {
+  return Object.fromEntries(Object.entries(contract || {}).map(([type, controls]) => [type, {
+    numeric_parameters: controls.numeric_parameters,
+    source_geometry_controls: controls.source_geometry_controls,
+    editable_parameters: controls.editable_parameters,
+    ...(!minimal ? { edit_location: controls.edit_location, parameters: controls.parameters,
+      input_geometry: controls.input_geometry, invariants_boundary: controls.invariants_boundary } : {})
+  }]));
+}
+
+function compactParameterPreflightError(source, fullResultHandle, minimal = false, contextLimit = 4096) {
+  const fields = Array.isArray(source.field_errors) ? source.field_errors : [];
+  return { kind: source.kind, dispatch_state: source.dispatch_state,
+    geometry_created: false, native_generated: false,
+    field_errors: fields.slice(0, minimal ? 1 : 3).map(error => ({
+      field: error.field, expected: error.expected && typeof error.expected === 'object' ? error.expected : String(error.expected ?? error.message ?? '').slice(0, minimal ? 120 : 240),
+      ...(contextLimit >= 4096 && error.choices ? { choices: error.choices.slice(0, minimal ? 3 : 12) } : {}),
+      message: String(error.message || '').slice(0, contextLimit < 4096 ? 32 : minimal ? 60 : 240)
+    })),
+    ...(contextLimit >= 4096 && fields.length > (minimal ? 1 : 3) ? { additional_field_errors: fields.length - (minimal ? 1 : 3) } : {}),
+    correction: contextLimit < 4096 ? { token: source.correction?.token } : source.correction,
+    ...(source.control_contract && contextLimit >= 4096 ? { control_contract: compactParameterControlContract(source.control_contract, true) } : {})
+  };
 }

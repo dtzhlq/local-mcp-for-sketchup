@@ -218,6 +218,8 @@ export async function copyRuntimeSource(sourceRoot, bundleRoot) {
     'bin/local-mcp-for-sketchup.mjs',
     'scripts/prepare-single-image-pbr.mjs',
     'docs/staged-pbr-package.md',
+    'docs/PARAMETER_FIRST_0.5.1.md',
+    'docs/plans/0.5.1-parameter-first.md',
     'docs/examples/photo-pbr-hdri.md'
   ]) {
     await copyFileNew(path.join(sourceRoot, file), path.join(appRoot, file));

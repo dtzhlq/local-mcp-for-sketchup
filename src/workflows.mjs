@@ -53,9 +53,12 @@ export function getWorkflowBundle() {
         ]
       },
       create: {
-        intent: 'Create a model through the safe DSL with mock-first verification.',
+        intent: 'Choose supported edit controls before native creation, or create ordinary geometry through the safe DSL with mock verification.',
         guided_entry: { tool: 'start_agent_task', arguments: { intent: 'create_model', instruction: '<user modeling goal>', interface_level: 'guided' } },
         minimum_client_capabilities: { local_files: false, vision: false, parallel: false },
+        native_creation: { docs: { tool: 'get_docs', arguments: { topic: 'native_procedures', detail: 'summary' } },
+          contract: 'On a confirmed 2027 Procedures host, choose native_parametric or static_geometry before any write. Native design requires parameter_design plus safe JSON DSL for one task-owned new root with single scope. Follow Me exposes path/profiles source geometry, not numeric items. Invariants text alone binds nothing; inspect actual generated controls. Older hosts keep existing local editing.',
+          verification: 'Mock cannot attest native generation or local editability. Missing native capability must be reported; do not silently substitute static geometry.' },
         steps: [
           { tool: 'get_docs', arguments: { topic: 'dsl', detail: 'summary', max_chars: 8000 }, purpose: 'Read only the DSL slice needed for the next action.' },
           { tool: 'get_capabilities', arguments: { runtime: 'mock' }, purpose: 'Read the current operation contract without touching SketchUp.' },
